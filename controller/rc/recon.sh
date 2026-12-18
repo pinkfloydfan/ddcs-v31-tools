@@ -21,7 +21,16 @@ t netdev cat /proc/net/dev;  t ifconfig ifconfig -a;        t usbdevs cat /proc/
 t sysusb ls -laR /sys/bus/usb; t bins ls -la /bin /sbin /usr/bin /usr/sbin
 [ -f /proc/config.gz ] && cat /proc/config.gz >$O/config.gz
 sync
-tar cf $O/rootfs.tar /bin /sbin /etc /lib /usr /init /linuxrc >$O/tar.txt 2>&1
+# Leave out files that can hold credentials (password hashes, Wi-Fi keys). The * also skips dotfiles
+# such as .netrc. Needs no tar --exclude, which this BusyBox may lack.
+ETC=
+for f in /etc/*; do
+  case ${f##*/} in
+    *passwd*|*shadow*|*secret*|*[Ww]ireless*|*wpa*|ssh|ssl|ppp) ;;
+    *) ETC="$ETC $f" ;;
+  esac
+done
+tar cf $O/rootfs.tar /bin /sbin $ETC /lib /usr /init /linuxrc >$O/tar.txt 2>&1
 tar cf $O/nand1-1.tar /mnt/nand1-1 >>$O/tar.txt 2>&1
 echo finished >$O/DONE.txt
 sync

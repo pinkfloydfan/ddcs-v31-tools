@@ -1,0 +1,54 @@
+# Bench notes
+
+Detailed notes from one Jingyan 4060 / DDCS V3.1, moved out of the README. The settings listed here are
+from that machine; check your own. Where the handover differs, this file is newer.
+
+## Fix before the machine moves again (from the decoded settings)
+1. Hard limits are off on every axis (#400-#407 = Disable). Homing uses X--, Y++ and Z++ switches,
+   so those inputs should exist; the opposite ends may have no switch. Confirm on the I/O page.
+2. Soft limits are off (#374). Stored box: X -2..400, Y -400..2, Z -120..2. Measure real travel first:
+   the handover says 400 x 600. Soft limits only mean anything after homing.
+3. Feed override does not slow G0 rapids (#2037 = No); rapids are 4000 mm/min.
+4. Max spindle is 14000 (#98) but the spindle is described as 24000 rpm. If full output drives the VFD to
+   24000, S14000 really means 24000. Compare a commanded speed with the VFD display.
+5. Probe plate thicknesses are all 0 (#69, #2001-#2003). Probing drives Z down up to 100 mm and stops only on
+   contact, so touch the plate to the tool by hand and see PROBE change on the I/O page first.
+6. Pause lifts Z 5 mm but leaves the spindle running (#219 = No).
+7. Extended E-stop input is enabled (#423). Still prove that the button works before anything else.
+
+## Keyboard (built into stock firmware, manual section 3.5)
+Arrows = X/Y, PgUp/PgDn = Z, keypad * = CONT/STEP/MPG, keypad 5 = step size (0.01/0.1/1/10 mm),
+F12 = toolpath, F7 = home, Tab = page, Pause/Break and Scroll Lock = start/pause.
+The manual's table is misaligned around start/pause: establish on the bench which is which.
+Needs a numeric keypad; a hub allows stick + keyboard.
+
+**Suspected stuck-jog fault.** In the key reader (`motion.out` 0x8d184) a vanished keyboard only has its file
+handle cleared; no key-release was seen. Not proven. Bench test: CONT mode, hold an arrow, unplug the
+keyboard, watch the on-screen position. Until it passes, keyboard-jog in STEP mode only.
+
+## Running our own startup code at boot (root)
+The aim is to run a small script of our own alongside the stock firmware, on a controller
+we own, so we can take a full backup, handle jobs more safely, and later add a better UI.
+The route rides the vendor's **own** update mechanism (it ships with no signature or
+checksum check) and is fully reversible — the original `motion.out` is kept and restorable.
+
+- Menu update = `cp <stick>/install/* /mnt/nand1-1/`, no signature or checksum check seen.
+- The manual describes a boot-time install. `motion.out` has only the menu version, so the boot one
+  is probably an init script. Stage 1 PASSED on 2026-12-18: boot-time install works, so it is the recovery route.
+- `motion.out` runs `mkdir /mnt/nand1-1/gcode` at startup. The patch changes that one string to
+  `sh /mnt/nand1-1/rc.sh &`: same file size, 23 bytes differ. Use this, not the handover's wrapper, which needs
+  a second 1.4 MB binary (on the older V1.1 the small partition is only 2 MB).
+- `rc.sh` does nothing unless the stick has `ddcs/run.sh`.
+- V1.1 (not confirmed for V3.1): Nuvoton W55FA93, Linux 2.6.35.4, console ttyS1 at 115200.
+  Source: madmodder.net topic 11598.
+
+### Bench stages (motors and spindle disconnected; copy folder CONTENTS to stick root)
+1. `stage1-installer-test`: power on with stick in, do not use the menu. Pass = `zztest.nc` appears in nand1-1.
+   If it does not appear, STOP: there is no proven recovery.
+2. `stage2-recon`: installs the patch and dumps system information to `ddcs/out` on the stick. Wait for `DONE.txt`,
+   then delete `install/` from the stick. One stick is enough: if the controller fails to start, bring the stick to the PC,
+   replace its `install/` with the one from `restore`, and boot with it again. Do not reformat a stick that passed stage 1.
+3. `restore`: puts the original `motion.out` back. Never cut power during an install.
+
+Never press the storage-format item: the firmware contains a handler that erases nand1-2 (saved jobs).
+Never run a job with a `ddcs/` stick inserted.
