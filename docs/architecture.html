@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jingyan CNC — Proposed Architecture</title>
+<meta name="claude:search" content="Proposed control architecture for a Jingyan 4060 CNC machine whose DDCS V3.1 (JYS4) controller has been patched for root access. Explains why USB networking is impossible (no IP stack in the kernel) and lays out the chosen route: a Raspberry Pi Zero 2 W posing as a USB stick, passing jobs in and status out through a file mailbox, while E-stop and Start stay hard-wired. A technical design document with a system diagram, data flow, job workflow, a section on how to power the Pi, and a proven-vs-unproven status table.">
+<style>
+  :root{
+    --bg:#f7f6f3; --fg:#1b1d1e; --mut:#5c6268; --line:#d9d6cf; --card:#fffefb;
+    --accent:#b45309;      /* amber: proposed / not yet proven */
+    --safe:#b42318;        /* red: hard-wired safety, never through software */
+    --ok:#15803d;          /* green: proven */
+    --code:#edeae3;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{ --bg:#17191b; --fg:#e9eaec; --mut:#9aa1a8; --line:#33383d; --card:#1f2225;
+      --accent:#f0a94a; --safe:#f0786b; --ok:#64c98a; --code:#24282c; }
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:880px;margin:0 auto;padding:44px 22px 80px}
+  header p{color:var(--mut);margin:.3em 0 0}
+  h1{font-size:28px;line-height:1.2;margin:0}
+  .tag{display:inline-block;font-size:12px;font-weight:600;letter-spacing:.04em;
+    text-transform:uppercase;color:var(--accent);border:1px solid var(--accent);
+    border-radius:999px;padding:2px 10px;margin-bottom:16px}
+  h2{font-size:20px;margin:48px 0 6px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+  h3{font-size:15px;margin:26px 0 4px;letter-spacing:.02em}
+  figure{margin:28px 0}
+  figcaption{color:var(--mut);font-size:13.5px;margin-top:10px;text-align:center}
+  svg{display:block;width:100%;height:auto}
+  code{background:var(--code);padding:1px 6px;border-radius:4px;font-size:13.5px;
+    font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-top:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  .card h3{margin:0 0 6px}
+  .card p{margin:0;color:var(--mut);font-size:14px}
+  ol.flow{counter-reset:s;list-style:none;padding:0;margin:18px 0}
+  ol.flow li{position:relative;padding:10px 0 10px 44px;border-bottom:1px solid var(--line)}
+  ol.flow li:last-child{border-bottom:0}
+  ol.flow li:before{counter-increment:s;content:counter(s);position:absolute;left:0;top:10px;
+    width:28px;height:28px;border-radius:50%;background:var(--code);color:var(--fg);
+    font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center}
+  ol.flow b{font-weight:650}
+  ol.flow span{color:var(--mut);font-size:14px}
+  table{border-collapse:collapse;width:100%;margin-top:16px;font-size:14.5px}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--mut)}
+  .pill{font-size:12px;font-weight:700;padding:2px 9px;border-radius:999px;white-space:nowrap}
+  .p-ok{color:var(--ok);border:1px solid var(--ok)}
+  .p-no{color:var(--accent);border:1px solid var(--accent)}
+  .note{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--safe);
+    border-radius:8px;padding:14px 18px;margin:22px 0}
+  .note b{color:var(--safe)}
+  .legend{display:flex;gap:20px;flex-wrap:wrap;justify-content:center;margin-top:14px;font-size:13px;color:var(--mut)}
+  .legend span{display:inline-flex;align-items:center;gap:7px}
+  .sw{width:22px;height:0;border-top-width:3px;border-top-style:solid;display:inline-block}
+  footer{margin-top:60px;color:var(--mut);font-size:13px;border-top:1px solid var(--line);padding-top:16px}
+  a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="tag">Proposed architecture · draft</div>
+  <h1>Networked control for the Jingyan 4060 CNC</h1>
+  <p>Giving a 2004-era, no-network controller a safe way to receive jobs and report back &mdash; without a route that could move the machine on its own.</p>
+</header>
+
+<h2>The constraint that shapes everything</h2>
+<p>
+The controller is a rebadged <b>DDCS&nbsp;V3.1</b> (Nuvoton W55FA93, Linux 2.6.35.4, 32&nbsp;MB RAM).
+We have <b>root</b> on it now, via a 23-byte patch that launches our own script at every boot. But a
+dump of its kernel shows the obvious idea &mdash; plug in a network adapter &mdash; is <b>impossible</b>:
+</p>
+<div class="cards">
+  <div class="card">
+    <h3>No IP stack</h3>
+    <p>The kernel was built without TCP/IP. Only a loopback interface exists; no internet socket can be
+    opened. BusyBox ships telnet and a web server, but they have nothing to talk through.</p>
+  </div>
+  <div class="card">
+    <h3>USB port is host-only</h3>
+    <p>The only USB devices it has drivers for are <b>mass-storage, keyboard/mouse, and a hub</b>.
+    A USB-network or USB-serial adapter plugged in is simply not recognised.</p>
+  </div>
+  <div class="card">
+    <h3>New kernel = brick risk</h3>
+    <p>Fixing either would mean replacing the kernel on a machine with no real support. Not worth it.
+    So we work <i>with</i> what the port accepts: a USB stick.</p>
+  </div>
+</div>
+
+<h2>The idea: a stick that talks back</h2>
+<p>
+A <b>Raspberry Pi Zero 2&nbsp;W</b> pretends to be the USB stick. Because the Pi owns the file behind
+that "stick" <i>and</i> we have a root script on the controller, the two can pass small files <b>both
+ways</b> through a shared folder &mdash; a mailbox &mdash; with no network anywhere near the machine.
+</p>
+
+<figure>
+<svg viewBox="0 0 900 470" role="img" aria-label="Data flows from your browser over Wi-Fi to a Raspberry Pi, which presents itself as a USB stick to the controller over one USB cable. Jobs pass in and status passes out through a mailbox folder on that virtual stick. The E-stop and Start buttons are hard-wired straight to the controller and never pass through the Pi.">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="currentColor"/>
+    </marker>
+    <marker id="arS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--safe)"/>
+    </marker>
+  </defs>
+
+  <!-- ============ software / data path ============ -->
+  <!-- You -->
+  <rect x="24" y="70" width="150" height="86" rx="12" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <text x="99" y="104" text-anchor="middle" font-size="15" font-weight="700" fill="currentColor">You</text>
+  <text x="99" y="124" text-anchor="middle" font-size="12" fill="var(--mut)">browser on</text>
+  <text x="99" y="139" text-anchor="middle" font-size="12" fill="var(--mut)">phone / laptop</text>
+
+  <!-- Pi -->
+  <rect x="268" y="48" width="196" height="130" rx="12" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <text x="366" y="76" text-anchor="middle" font-size="15" font-weight="700" fill="currentColor">Pi Zero 2 W</text>
+  <line x1="286" y1="88" x2="446" y2="88" stroke="var(--line)" stroke-width="1"/>
+  <text x="366" y="108" text-anchor="middle" font-size="12" fill="var(--mut)">job web page</text>
+  <text x="366" y="126" text-anchor="middle" font-size="12" fill="var(--mut)">checker + preview</text>
+  <text x="366" y="144" text-anchor="middle" font-size="12" fill="var(--mut)">USB-stick gadget</text>
+  <text x="366" y="162" text-anchor="middle" font-size="12" fill="var(--mut)">owns the mailbox file</text>
+
+  <!-- Controller -->
+  <rect x="560" y="48" width="196" height="130" rx="12" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <text x="658" y="76" text-anchor="middle" font-size="15" font-weight="700" fill="currentColor">Controller</text>
+  <text x="658" y="90" text-anchor="middle" font-size="10.5" fill="var(--mut)">DDCS V3.1 · rooted</text>
+  <line x1="578" y1="100" x2="738" y2="100" stroke="var(--line)" stroke-width="1"/>
+  <text x="658" y="120" text-anchor="middle" font-size="12" fill="var(--mut)">motion.out (patched)</text>
+  <text x="658" y="138" text-anchor="middle" font-size="12" fill="var(--mut)">rc.sh &mdash; our root script</text>
+  <text x="658" y="156" text-anchor="middle" font-size="12" fill="var(--mut)">reads jobs / writes status</text>
+
+  <!-- Machine -->
+  <rect x="800" y="70" width="78" height="86" rx="12" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <text x="839" y="108" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">Steppers</text>
+  <text x="839" y="126" text-anchor="middle" font-size="13" font-weight="700" fill="currentColor">+ spindle</text>
+
+  <!-- arrows along the top path -->
+  <line x1="174" y1="113" x2="262" y2="113" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+  <text x="218" y="104" text-anchor="middle" font-size="11.5" fill="var(--mut)">Wi-Fi</text>
+  <text x="218" y="127" text-anchor="middle" font-size="10.5" fill="var(--mut)">HTTP</text>
+
+  <line x1="464" y1="113" x2="554" y2="113" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+  <text x="509" y="104" text-anchor="middle" font-size="11.5" fill="var(--mut)">1 USB cable</text>
+  <text x="509" y="127" text-anchor="middle" font-size="10.5" fill="var(--mut)">looks like a stick</text>
+
+  <line x1="756" y1="113" x2="796" y2="113" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar)"/>
+  <text x="776" y="104" text-anchor="middle" font-size="10.5" fill="var(--mut)">step/dir</text>
+
+  <!-- ============ the mailbox detail ============ -->
+  <rect x="268" y="232" width="488" height="104" rx="12" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="512" y="256" text-anchor="middle" font-size="13" font-weight="700" fill="var(--accent)">The mailbox — a shared folder on the virtual stick</text>
+
+  <rect x="292" y="272" width="200" height="48" rx="8" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="392" y="292" text-anchor="middle" font-size="12.5" fill="currentColor"><tspan font-family="ui-monospace,monospace">jobs/</tspan>  (you → machine)</text>
+  <text x="392" y="309" text-anchor="middle" font-size="11" fill="var(--mut)">checked .nc files to run</text>
+
+  <rect x="532" y="272" width="200" height="48" rx="8" fill="none" stroke="currentColor" stroke-width="1.2"/>
+  <text x="632" y="292" text-anchor="middle" font-size="12.5" fill="currentColor"><tspan font-family="ui-monospace,monospace">status.txt</tspan> (machine → you)</text>
+  <text x="632" y="309" text-anchor="middle" font-size="11" fill="var(--mut)">state, position, alarms</text>
+
+  <!-- connectors from Pi/controller down to mailbox -->
+  <line x1="366" y1="178" x2="366" y2="268" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#ar)"/>
+  <line x1="658" y1="178" x2="632" y2="268" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#ar)"/>
+  <line x1="490" y1="296" x2="528" y2="296" stroke="var(--mut)" stroke-width="1" stroke-dasharray="3 3"/>
+
+  <!-- ============ hard-wired safety band ============ -->
+  <rect x="560" y="388" width="196" height="60" rx="12" fill="none" stroke="var(--safe)" stroke-width="1.6"/>
+  <text x="658" y="412" text-anchor="middle" font-size="13" font-weight="700" fill="var(--safe)">E-STOP · START</text>
+  <text x="658" y="431" text-anchor="middle" font-size="11" fill="var(--safe)">physical buttons</text>
+
+  <path d="M658,388 L658,180" fill="none" stroke="var(--safe)" stroke-width="1.6" marker-end="url(#arS)"/>
+  <text x="674" y="300" font-size="11.5" fill="var(--safe)">hard-wired,</text>
+  <text x="674" y="316" font-size="11.5" fill="var(--safe)">bypasses all</text>
+  <text x="674" y="332" font-size="11.5" fill="var(--safe)">of the above</text>
+</svg>
+<figcaption>
+Jobs flow left to right; the machine answers back only through the mailbox. The E-stop and Start
+buttons wire straight into the controller and are independent of the Pi, the network and the software path.
+</figcaption>
+</figure>
+
+<div class="legend">
+  <span><i class="sw" style="border-color:var(--fg)"></i> job &amp; motion path</span>
+  <span><i class="sw" style="border-color:var(--accent)"></i> mailbox (two-way, not yet proven)</span>
+  <span><i class="sw" style="border-color:var(--safe)"></i> hard-wired safety</span>
+</div>
+
+<div class="note">
+<b>Safety boundary.</b> Nothing the Pi or the web page does can start a cut by itself. <b>Cycle Start
+stays a physical button</b> you press at the machine, and the <b>E-stop stays hard-wired</b> and
+independent of everything here. The Pi prepares and delivers work; a person commits it.
+</div>
+
+<h2>Powering the Pi</h2>
+<p>
+Open question with a cautious default. The controller's USB port is a <b>host port designed for a
+flash drive</b> &mdash; a bare USB&nbsp;2.0 port only guarantees <b>500&nbsp;mA</b>, and a cheap one may
+fuse near there. A Pi Zero 2&nbsp;W idles around 150&nbsp;mA but spikes to <b>0.5&ndash;1&nbsp;A</b> on boot
+and during Wi-Fi transmit &mdash; exactly when it would brown out, reset, or trip the port's fuse. A Pi
+that drops out mid-transfer could corrupt the stick while the controller has it mounted. Whether the
+port can actually supply it is a <b>hardware question the firmware dump can't answer</b>; it must be
+measured.
+</p>
+<div class="cards">
+  <div class="card" style="border-color:var(--ok)">
+    <h3 style="color:var(--ok)">Recommended — power the Pi separately</h3>
+    <p>Own 5&nbsp;V supply (a small charger, or a clean 5&nbsp;V rail inside the box), with a
+    <b>data-only cable</b> (5&nbsp;V pins blocked) to the controller. Removes the power question,
+    prevents back-powering, and lets the Pi be up <i>before</i> the controller looks for its stick.</p>
+  </div>
+  <div class="card" style="border-color:var(--accent)">
+    <h3 style="color:var(--accent)">Only if it tests clean — power from the port</h3>
+    <p>One cable, simplest wiring. But it risks brownouts and a boot-timing race (both power up
+    together, the controller may enumerate before the Pi's gadget is ready and see no stick).</p>
+  </div>
+</div>
+<div class="note" style="border-left-color:var(--accent)">
+<b style="color:var(--accent)">Test before trusting the port.</b> Put an inline USB power meter between
+the port and the Pi and watch the voltage while the Pi boots and while Wi-Fi is busy. If it sags below
+~4.75&nbsp;V, or the Pi flags low voltage, the port isn't enough &mdash; use a separate supply. A clean
+5&nbsp;V rail can be looked for while the box is open for the serial console.
+</div>
+
+<h2>How a job goes through it</h2>
+<ol class="flow">
+  <li><b>Prepare &amp; check</b> <span>&mdash; you upload a <code>.nc</code> file to the Pi's page; it runs the checker and shows the 3D preview. A job with errors never reaches the machine.</span></li>
+  <li><b>Home the machine</b> <span>&mdash; soft limits (set once) only mean anything after homing.</span></li>
+  <li><b>Set work zero</b> <span>&mdash; jog to the corner of the stock with the keyboard (STEP mode) and zero X/Y/Z.</span></li>
+  <li><b>Fit check</b> <span>&mdash; the page confirms the whole job fits the travel from that zero. Later, with live status, this can be automatic.</span></li>
+  <li><b>Outline &amp; air cut</b> <span>&mdash; the page emits trace-the-box and raised spindle-off versions with the same X/Y zero, so you never disturb it.</span></li>
+  <li><b>Commit</b> <span>&mdash; spindle and coolant on, hand on the E-stop, press the physical <b>Start</b>.</span></li>
+</ol>
+
+<h2>What's proven, and what isn't</h2>
+<table>
+  <thead><tr><th>Piece</th><th>Status</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td>Job checker + 3D preview (on PC)</td><td><span class="pill p-ok">Working</span></td><td>Fails closed; flags rapids into stock, bed crashes, spindle-off cuts, unsupported codes.</td></tr>
+    <tr><td>Root on the controller</td><td><span class="pill p-ok">Working</span></td><td>23-byte patch runs <code>rc.sh</code> as root each boot; does nothing without a prepared stick.</td></tr>
+    <tr><td>Recovery to stock firmware</td><td><span class="pill p-ok">Proven</span></td><td>Boot-time USB installer restores the original <code>motion.out</code>.</td></tr>
+    <tr><td>Keyboard jogging</td><td><span class="pill p-ok">Built in</span></td><td>Stock feature; needs a numeric keypad and a USB hub. STEP mode only until the unplug test passes.</td></tr>
+    <tr><td>Pi as USB mass-storage stick</td><td><span class="pill p-no">To build</span></td><td>Standard Pi gadget mode; prototype against this PC first.</td></tr>
+    <tr><td>Mailbox (status back to you)</td><td><span class="pill p-no">Unproven</span></td><td>USB caching on both ends is fiddly; must cycle the LUN safely. Build on the bench before trusting.</td></tr>
+    <tr><td>Live position readout</td><td><span class="pill p-no">Unknown</span></td><td>May be readable from <code>/dev/motion</code>; not yet investigated.</td></tr>
+    <tr><td>Remote keypresses from the Pi</td><td><span class="pill p-no">Deferred</span></td><td>Possible (HID host), but a dropped link could trigger the suspected stuck-jog. Start stays physical.</td></tr>
+  </tbody>
+</table>
+
+<h2>Design rules the build must keep</h2>
+<div class="cards">
+  <div class="card"><h3>Run from internal storage</h3><p>Copy each job into the controller's own memory and run it from there, so a Pi or Wi-Fi dropout can't interrupt a cut.</p></div>
+  <div class="card"><h3>Never swap files mid-job</h3><p>The Pi detaches and reattaches the virtual stick to change files, and must refuse to do so while a job runs.</p></div>
+  <div class="card"><h3>Isolate the controller</h3><p>Keep it on a private link behind the Pi, not on the home network. Its software is ancient; anyone who reached it could move the machine.</p></div>
+  <div class="card"><h3>A person commits the cut</h3><p>Automation prepares, checks, delivers and reports. Pressing Start &mdash; and stopping &mdash; stays with you.</p></div>
+</div>
+
+<footer>
+Jingyan 4060 · DDCS V3.1 (JYS4), firmware 2020-01-08-112 · architecture draft, 18 Dec 2026.
+Full findings in <code>analysis/networking-verdict.md</code>. Status reflects the bench dump of 18 Dec; the mailbox and live-status pieces are design intent, not yet tested.
+</footer>
+</div>
+</body>
+</html>

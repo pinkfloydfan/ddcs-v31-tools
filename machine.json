@@ -1,0 +1,10 @@
+{
+  "_note": "Values from backup/2026-12-18-nand1-1 (setting). Travel = the controller's soft-limit numbers and is NOT verified by measurement.",
+  "travel": [400, 400, 120],
+  "travel_verified": false,
+  "max_feed": 4000,
+  "rapid": 4000,
+  "max_spindle": 14000,
+  "pause_lift_z": 5,
+  "has_T_nc": false
+}

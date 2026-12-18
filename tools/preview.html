@@ -1,0 +1,42 @@
+<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Job preview</title>
+<style>
+:root{--bg:#f6f7f8;--fg:#1c2126;--mut:#5c6670;--line:#d5dade;--cut:#1769aa;--plunge:#8a4fbf;--rapid:#98a2ab;--bad:#c62828;--ok:#23743a}
+@media(prefers-color-scheme:dark){:root{--bg:#15181b;--fg:#e8ebed;--mut:#9aa5ae;--line:#343b41;--cut:#62b0ee;--plunge:#c192ee;--rapid:#68737c;--bad:#ff6b62;--ok:#6ccb85}}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:grid;grid-template-columns:1fr 340px;grid-template-rows:auto 1fr auto;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+header{grid-column:1/3;padding:10px 16px;border-bottom:1px solid var(--line);display:flex;gap:18px;align-items:baseline;flex-wrap:wrap}h1{font-size:16px;margin:0}
+#v{font-weight:600}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}#c{min-width:0;min-height:0;overflow:hidden}
+aside{border-left:1px solid var(--line);overflow:auto;padding:12px 16px}aside p{margin:0 0 8px}.ERROR b{color:var(--bad)}
+pre{margin:12px 0 0;font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap}pre .on{background:var(--cut);color:var(--bg)}
+footer{grid-column:1/3;border-top:1px solid var(--line);padding:8px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}input{flex:1;min-width:160px}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:4px;padding:4px 10px;cursor:pointer}#r{font-family:ui-monospace,monospace;min-width:250px}
+.k:before{content:"";display:inline-block;width:16px;height:3px;margin-right:5px;vertical-align:middle;background:var(--c)}
+@media(max-width:700px){body{grid-template-columns:1fr;grid-template-rows:auto 50vh auto auto;height:auto}header,footer{grid-column:1}aside{border:0}}
+</style>
+<header><h1 id="n"></h1><span id="v"></span><span id="s"></span></header>
+<div id="c"><canvas></canvas></div><aside><div id="m"></div><pre id="g"></pre></aside>
+<footer><button id="p">Play</button><input id="t" type="range" min="0" aria-label="Position in job"><span id="r"></span>
+<button data-v="0,90">Top</button><button data-v="0,0">Front</button><button data-v="-35,35">3D</button>
+<span class="k" style="--c:var(--cut)">cut</span><span class="k" style="--c:var(--plunge)">plunge</span><span class="k" style="--c:var(--rapid)">rapid</span><span class="k" style="--c:var(--bad)">rapid below surface</span></footer>
+<script>
+const D=/*DATA*/null,$=i=>document.getElementById(i),S=D.segs,cv=document.querySelector('canvas'),x=cv.getContext('2d');
+$('n').textContent=document.title=D.name;$('v').textContent=D.errs?`Do not run: ${D.errs} error(s)`:'No errors found';$('v').style.color=D.errs?'var(--bad)':'var(--ok)';
+if(D.bounds)$('s').textContent=D.bounds.map((b,i)=>'XYZ'[i]+' '+b[0].toFixed(1)+' to '+b[1].toFixed(1)).join('   ')+`   at least ${D.minutes.toFixed(1)} min`;
+for(const[a,l,t]of D.msgs.slice(0,200)){const p=document.createElement('p');p.className=a;const b=document.createElement('b');b.textContent=(a=='ERROR'?'Error':'Warning')+(l?` line ${l}`:'')+': ';p.append(b,t);$('m').append(p)}
+let az=-35,el=35,zoom=1,px=0,py=0,k=S.length,play=0,sc=1;const o=D.origin,[sx,sy,sz]=D.stock;
+const lo=[-o[0],-o[1],-sz],hi=[sx-o[0],sy-o[1],0];if(D.bounds)D.bounds.forEach((b,i)=>{lo[i]=Math.min(lo[i],b[0]);hi[i]=Math.max(hi[i],b[1])});
+const mid=lo.map((v,i)=>(v+hi[i])/2),size=Math.hypot(...lo.map((v,i)=>hi[i]-v))||1;$('t').max=S.length;$('t').value=k;
+let W,H,ca,sa,ce,se;function P(a,b,c){a-=mid[0];b-=mid[1];c-=mid[2];const u=a*ca-b*sa,v=a*sa+b*ca;return[W/2+px+u*sc,H/2+py-(v*se+c*ce)*sc]}
+function poly(c,pts,w,dash){x.strokeStyle=c;x.lineWidth=w;x.setLineDash(dash||[]);x.beginPath();pts.forEach((p,i)=>x[i?'lineTo':'moveTo'](...P(...p)));x.stroke()}
+function draw(){const q=devicePixelRatio||1,R=$('c').getBoundingClientRect();W=R.width;H=R.height;cv.width=W*q;cv.height=H*q;x.setTransform(q,0,0,q,0,0);
+const C=getComputedStyle(document.documentElement),c=n=>C.getPropertyValue('--'+n).trim(),A=az*Math.PI/180,E=el*Math.PI/180;ca=Math.cos(A);sa=Math.sin(A);ce=Math.cos(E);se=Math.sin(E);sc=Math.min(W,H)*.9/size*zoom;
+const a=-o[0],b=-o[1],d=a+sx,e=b+sy;for(const z of[0,-sz])poly(c('mut'),[[a,b,z],[d,b,z],[d,e,z],[a,e,z],[a,b,z]],1);for(const[u,v]of[[a,b],[d,b],[d,e],[a,e]])poly(c('mut'),[[u,v,0],[u,v,-sz]],1);
+const L=size*.07;[['X',L,0,0],['Y',0,L,0],['Z',0,0,L]].forEach(([n,...p])=>{poly(c('fg'),[[0,0,0],p],2);x.fillStyle=c('fg');x.font='12px system-ui';const q=P(...p.map(v=>v*1.25));x.fillText(n,q[0]-4,q[1]+4)});
+const col=['rapid','cut','plunge','bad'].map(c);for(const t of[0,1,2,3]){x.strokeStyle=col[t];x.lineWidth=t==3?3:1.3;x.setLineDash(t?[]:[4,4]);x.beginPath();for(let i=0;i<k;i++){const s=S[i];if(s[6]!=t)continue;x.moveTo(...P(s[0],s[1],s[2]));x.lineTo(...P(s[3],s[4],s[5]))}x.stroke()}x.setLineDash([]);
+const s=S[k-1];if(s){const p=P(s[3],s[4],s[5]);x.fillStyle=c('bad');x.beginPath();x.arc(p[0],p[1],5,0,7);x.fill();$('r').textContent=`X${s[3].toFixed(2)} Y${s[4].toFixed(2)} Z${s[5].toFixed(2)} line ${s[7]}`}else $('r').textContent='start';
+const l=s?s[7]:1,f=Math.max(1,l-8);$('g').replaceChildren(...D.lines.slice(f-1,f+18).map((t,i)=>{const n=document.createElement('div');n.textContent=`${f+i}  ${t}`;if(f+i==l)n.className='on';return n}))}
+$('t').oninput=e=>{k=+e.target.value;draw()};$('p').onclick=()=>{play=!play;if(play&&k>=S.length)k=0;$('p').textContent=play?'Pause':'Play';tick()};
+function tick(){if(!play)return;k=Math.min(S.length,k+Math.max(1,Math.round(S.length/900)));$('t').value=k;draw();if(k>=S.length){play=0;$('p').textContent='Play'}else requestAnimationFrame(tick)}
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{[az,el]=b.dataset.v.split(',').map(Number);px=py=0;zoom=1;draw()});
+cv.onpointerdown=e=>cv.setPointerCapture(e.pointerId);cv.onpointermove=e=>{if(!e.buttons)return;if(e.shiftKey||e.buttons&6){px+=e.movementX;py+=e.movementY}else{az+=e.movementX*.4;el=Math.max(-5,Math.min(90,el+e.movementY*.4))}draw()};
+cv.oncontextmenu=e=>e.preventDefault();cv.addEventListener('wheel',e=>{e.preventDefault();zoom*=Math.exp(-e.deltaY*.001);draw()},{passive:false});addEventListener('resize',draw);draw();
+</script></html>

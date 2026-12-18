@@ -1,0 +1,21 @@
+%
+(60x40 pocket outline with holes)
+G90 G21 G17
+M3 S12000
+G0 Z10
+G0 X10 Y10
+G0 Z1
+G1 Z-1 F200
+G1 X50 F800
+G3 X55 Y15 I0 J5
+G1 Y30
+G2 X50 Y35 R-5 (major arc on purpose)
+G1 X10
+G1 Y10
+G0 Z10
+G81 X20 Y20 Z-3 R1 F150
+X40
+G80
+G0 Z10
+M5
+M30

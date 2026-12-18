@@ -1,0 +1,16 @@
+# --- Vendor firmware & copyrighted material: NEVER commit ---
+# Digital Dream / Jingyan firmware, UI text, manual, and anything extracted from them.
+# A cloner brings their OWN backup of their OWN machine; we do not redistribute theirs.
+backup/
+docs/vendor/
+analysis/recon-*/
+analysis/*-strings.txt
+analysis/settings-decoded.txt
+
+# --- Build artefacts & local junk ---
+.pydeps/
+.venv/
+previews/
+controller/build/
+__pycache__/
+*.pyc
