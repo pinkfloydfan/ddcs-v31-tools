@@ -71,7 +71,12 @@ Needs a numeric keypad; a hub allows stick + keyboard.
 handle cleared; no key-release was seen. Not proven. Bench test: CONT mode, hold an arrow, unplug the
 keyboard, watch the on-screen position. Until it passes, keyboard-jog in STEP mode only.
 
-## Getting a shell
+## Running our own startup code at boot (root)
+The aim is to run a small script of our own alongside the stock firmware, on a controller
+we own, so we can take a full backup, handle jobs more safely, and later add a better UI.
+The route rides the vendor's **own** update mechanism (it ships with no signature or
+checksum check) and is fully reversible — the original `motion.out` is kept and restorable.
+
 - Menu update = `cp <stick>/install/* /mnt/nand1-1/`, no signature or checksum check seen.
 - The manual describes a boot-time install. `motion.out` has only the menu version, so the boot one
   is probably an init script. Stage 1 PASSED on 2026-12-18: boot-time install works, so it is the recovery route.
@@ -98,8 +103,8 @@ Pi Zero 2 W presenting itself to the controller as a USB stick (and possibly key
 check and preview. An agent may prepare, check and load jobs and read status. Cycle start stays a physical
 button pressed by a person at the machine, and the E-stop stays hard-wired and independent of all of this.
 
-## Getting a shell / networking
-See `analysis/networking-verdict.md` (2026-12-18): USB networking needs a new kernel (no IP stack). Root via rc.sh works. Use Pi-as-mass-storage + mailbox over the stick.
+## Our own startup code / networking
+See `analysis/networking-verdict.md` (2026-12-18): USB networking needs a new kernel (no IP stack). Our boot-time `rc.sh` works. Use Pi-as-mass-storage + mailbox over the stick.
 
 ## Prior art & thanks
 - **Digital Dream** DDCS V3.1 — the controller ([manual](http://nvcnc.net/pdf/NVCNC_DDCSV3.1_EN_v3.pdf)).
