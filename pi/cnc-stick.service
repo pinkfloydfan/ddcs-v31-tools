@@ -1,0 +1,12 @@
+[Unit]
+Description=Present the CNC job image as a USB stick
+RequiresMountsFor=/var/lib/cnc-stick
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cnc-stick start
+ExecStop=/usr/local/sbin/cnc-stick stop
+
+[Install]
+WantedBy=multi-user.target

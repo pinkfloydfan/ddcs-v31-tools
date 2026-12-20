@@ -6,7 +6,7 @@ checker that runs on your PC:
 | | What it does | Status |
 |---|---|---|
 | **1. Survey** | Gets the controller to describe itself and back itself up to a USB stick | Working |
-| **2. Bridge** | Would send jobs and status over Wi-Fi, using a Raspberry Pi that poses as a USB stick | **Not built** |
+| **2. Bridge** | Sends checked jobs over Wi-Fi, using a Raspberry Pi that poses as a USB stick | Jobs working; status not built |
 | **Job checker** | Checks G-code and previews it in 3D on your PC; never talks to the machine | Working |
 
 > ⚠️ **CNC machines can injure you, and patching can brick the controller.** Patch with the motors and spindle
@@ -36,14 +36,29 @@ To undo the patch, boot with the `restore` files on the stick. `rc.sh` stays on 
 
 Tested on one unit. Other units and firmware versions may differ.
 
-## Part 2: Bridge (not built)
+## Part 2: Bridge
 The survey showed that the controller has no TCP/IP support, so it can't join a network
-([details](analysis/networking-verdict.md)). The idea is for a Pi to pose as a USB stick and pass files both ways:
+([details](analysis/networking-verdict.md)). Instead a Pi Zero 2 W poses as a USB stick:
 
-    phone/laptop <-> Wi-Fi <-> Pi <-> files on the "stick" <-> script on the controller
+    PC <-> Wi-Fi <-> Pi <-> virtual USB stick <-> controller
 
-Sending jobs shouldn't need the patch. Getting status back would, and is unproven. Start would stay a physical
-button and the E-stop would stay hard-wired. See the [proposed design](docs/architecture.html).
+**Working (one unit, 20 Dec 2026):** `tools/send-job` checks a job, then puts it on the Pi's virtual stick. The
+stick disconnects for about 4 seconds while it changes, so never send while a job runs. Copy jobs to the
+controller's internal memory and run them from there. Sending jobs doesn't need the patch.
+
+```bash
+tools/send-job part.nc --stock 100,80,12     # checker options follow the file name
+tools/send-job --list
+```
+
+Setting up the Pi (Raspberry Pi OS Lite 64-bit): copy `pi/` to it and run `sudo sh setup.sh`, then reboot. It
+switches the Pi's USB port to device mode, creates a 1 GB read-only stick image, and lets the login user run
+`cnc-put` as root without a password. Power the Pi from its own supply, and block the 5 V line in the cable to
+the controller (tape over that contact on the USB-A plug), or the two supplies are joined.
+
+**Planned:** a password-protected web page on another machine on the LAN, soft runs (box trace and air cut),
+and a mirror of the controller's screen for feedback. Start stays a physical button and the E-stop stays
+hard-wired. See the [architecture](docs/architecture.html).
 
 ## Job checker
 ```bash
@@ -59,8 +74,9 @@ It does **not** check clamps, tool length or diameter, holder collisions or a wr
   control, and don't install the patch on a machine where others can reach the USB port.
 - **Stock firmware is open too.** At boot it copies `install/*` from any stick over its own files, so
   restoring the original `motion.out` removes our hook but does not make the USB port safe.
-- **If a networked device acts as the stick** (the planned Pi), anyone who can write to `ddcs/` or
-  `install/` on it controls the machine. Its upload page must never be able to write there.
+- **If a networked device acts as the stick** (the Pi), anyone who can write to `ddcs/` or `install/` on it
+  controls the machine. `cnc-put` only writes `NAME.nc` files to the stick's root folder, and the Pi's login
+  is effectively root, so give it a strong password or SSH keys only.
 - **Keep dumps private.** `recon.sh` leaves out the usual credential files in `/etc`, but the dump still
   holds vendor firmware and your settings. Dumps made before this change also contain `/etc/shadow`.
 

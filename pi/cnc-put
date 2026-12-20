@@ -1,0 +1,74 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Runs on the Pi as root. Adds one job to the virtual stick, or lists the jobs on it.
+
+  cnc-put NAME.nc SHA256 < file
+  cnc-put --list
+
+Edits a copy of the image, then swaps it in while the stick is detached, so a failure
+leaves the old stick as it was. Only writes plain NAME.nc files in the root folder.
+"""
+import fcntl, hashlib, os, pathlib, re, subprocess, sys, tempfile, time
+
+IMG = os.environ.get('CNC_IMG', '/var/lib/cnc-stick/stick.img')   # sudo strips this; for tests
+USB = 'CNC_NO_USB' not in os.environ
+MAX = 100 * 1024 * 1024
+UNPLUGGED = 4   # seconds, long enough for the controller to notice
+# The firmware opens these names itself (extension keys, macros).
+RESERVED = re.compile(r'([1-8]|m\d+|t|cad|record|null|slib|pause|gotoz|probe|defprobe|safez|extkey\d*|new-\d+)\.nc', re.I)
+ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
+
+
+def run(*cmd):
+    subprocess.run(cmd, check=True, env=ENV, stdout=subprocess.DEVNULL)
+
+
+class Mounted:
+    def __init__(self, img, mode): self.img, self.mode = img, mode
+    def __enter__(self):
+        self.dir = tempfile.mkdtemp(prefix='cnc-put-', dir='/run')
+        try: run('mount', '-t', 'vfat', '-o', f'loop,offset=1048576,{self.mode},nodev,nosuid,noexec', self.img, self.dir)
+        except BaseException: os.rmdir(self.dir); raise
+        return pathlib.Path(self.dir)
+    def __exit__(self, *_):
+        run('umount', self.dir); os.rmdir(self.dir)
+
+
+def put(name, want):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,27}\.nc', name) or RESERVED.fullmatch(name):
+        sys.exit(f'refused: {name!r} is not an allowed job name')
+    data = sys.stdin.buffer.read(MAX + 1)
+    if len(data) > MAX: sys.exit('refused: file is over 100 MB')
+    if not data or hashlib.sha256(data).hexdigest() != want: sys.exit('refused: upload is incomplete or damaged')
+    new = IMG + '.new'
+    try:
+        run('cp', '--sparse=always', IMG, new)
+        with Mounted(new, 'rw') as d:
+            replaced = (d / name).exists()
+            with open(d / name, 'wb') as f: f.write(data); f.flush(); os.fsync(f.fileno())
+        with Mounted(new, 'ro') as d:
+            if hashlib.sha256((d / name).read_bytes()).hexdigest() != want: sys.exit('failed: read-back differs')
+        with open(new, 'rb') as f: os.fsync(f.fileno())
+        if USB: run('systemctl', 'stop', 'cnc-stick')
+        try:
+            os.replace(new, IMG); run('sync')
+            if USB: time.sleep(UNPLUGGED)
+        finally:
+            if USB: run('systemctl', 'start', 'cnc-stick')
+    finally:
+        pathlib.Path(new).unlink(missing_ok=True)
+    print(f"{'replaced' if replaced else 'added'} {name} ({len(data)} bytes)")
+
+
+def main():
+    a = sys.argv[1:]
+    with open('/run/cnc-put.lock', 'w') as lock:
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: sys.exit('busy: another transfer is in progress')
+        if a == ['--list']:
+            with Mounted(IMG, 'ro') as d:
+                for p in sorted(d.iterdir()): print(f'{p.stat().st_size:>10}  {p.name}')
+        elif len(a) == 2: put(*a)
+        else: sys.exit(__doc__)
+
+main()
