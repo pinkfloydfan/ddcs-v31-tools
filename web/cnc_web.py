@@ -171,7 +171,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(b)))
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Referrer-Policy', 'same-origin')
         self.send_header('Cache-Control', 'no-store')
         for k, v in headers: self.send_header(k, v)
         if not any(k == 'Content-Security-Policy' for k, _ in headers):
@@ -190,7 +190,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def same_origin(self):
         o = self.headers.get('Origin')
-        return o is not None and urllib.parse.urlsplit(o).netloc == self.headers.get('Host')
+        if o and o != 'null': return urllib.parse.urlsplit(o).netloc == self.headers.get('Host')
+        # Some browsers send "Origin: null" or none; they all send Sec-Fetch-Site.
+        return self.headers.get('Sec-Fetch-Site') == 'same-origin'
 
     def body(self, limit):
         n = int(self.headers.get('Content-Length') or 0)
