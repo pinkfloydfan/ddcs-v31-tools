@@ -90,7 +90,16 @@ void _start_c(int argc, char **argv) {
         }
         s32 w[8];
         if (pread(mem, w, 32, ph) != 32) stop("read");
-        for (int i = 0; i < 4; i++) if (((u32)w[i] & ~0x3fu) != 0x200u) stop("marker");
+        for (int i = 0; i < 4; i++) if (((u32)w[i] & ~0x3fu) != 0x200u) {
+            // Keep the evidence: the unexpected words and the counters read with them, in the usual places.
+            for (int j = 0; j < 512; j++) sec[j] = 0;
+            char *p = put(sec, "CNCPOS2 STOP marker"); *p = '\n';
+            s32 *c = (s32 *)(sec + 64), *st = (s32 *)(sec + 100);
+            for (int j = 0; j < 4; j++) { c[j] = w[4 + j]; st[j] = w[j]; }
+            *(u32 *)(sec + 116) = 0x53544f50;   // "POTS": counters/words above are valid
+            pwrite(dev, sec, 512, 0); sys(SYS_fsync, dev, 0, 0, 0, 0, 0);
+            quit(1);
+        }
         for (int i = 0; i < 512; i++) sec[i] = 0;
         p = put(sec, "CNCPOS2 "); p = putu(p, ++seq); *p++ = ' '; p = putu(p, now - start); *p = '\n';
         s32 *c = (s32 *)(sec + 64); c[0] = w[4]; c[1] = w[5]; c[2] = w[6]; c[3] = w[7];
