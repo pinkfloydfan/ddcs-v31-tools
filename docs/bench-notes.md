@@ -52,3 +52,11 @@ checksum check) and is fully reversible — the original `motion.out` is kept an
 
 Never press the storage-format item: the firmware contains a handler that erases nand1-2 (saved jobs).
 Never run a job with a `ddcs/` stick inserted.
+
+## Keyboard through a USB hub: fails for low-speed keyboards (20 Dec 2026)
+A wired HP keyboard works plugged straight into the controller but not through a hub (Terminus FE1.1s,
+1a40:0101). The controller's log: `new low speed USB device ... device descriptor read/64, error -62`, then
+`unable to enumerate USB device on port 2`. Full-speed devices (the Pi stick) work through the same hub. The
+W55FA93's USB 1.1 host appears unable to reach low-speed devices through a hub. Most basic keyboards are low
+speed. Use a full-speed keyboard (check on a PC: `lsusb -t` shows 12M, not 1.5M) or try a different hub.
+Diagnostic: `controller/probe-input/run.sh`.
