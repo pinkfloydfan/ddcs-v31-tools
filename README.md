@@ -56,8 +56,20 @@ switches the Pi's USB port to device mode, creates a 1 GB read-only stick image,
 `cnc-put` as root without a password. Power the Pi from its own supply, and block the 5 V line in the cable to
 the controller (tape over that contact on the USB-A plug), or the two supplies are joined.
 
-**Planned:** a password-protected web page on another machine on the LAN, soft runs (box trace and air cut),
-and a mirror of the controller's screen for feedback. Start stays a physical button and the E-stop stays
+**Web page** (`web/`): upload, check, 3D preview, send, and a list of what is on the stick. Install on any
+Ubuntu 24.04 / Debian 13 machine that can reach the bridge:
+
+```bash
+sudo sh web/install.sh 100.x.y.z:8080        # listen address: ideally a Tailscale/VPN address only
+sudo cnc-web-passwd                           # set the page password (10+ characters)
+```
+
+The installer prints an SSH key line; append it to `~/.ssh/authorized_keys` of the bridge's login user, and put the
+bridge's host key in `/var/lib/cnc-web/.ssh/known_hosts`. That key can only run `list` and `put` through
+`pi/cnc-gate`. The page has no Start, jog or stop control.
+
+**Planned:** soft runs (box trace and air cut) and a mirror of the controller's screen for feedback (proven on the
+bench, see `analysis/screen-probe-2026-12-20.md`). Start stays a physical button and the E-stop stays
 hard-wired. See the [architecture](docs/architecture.html).
 
 ## Job checker
