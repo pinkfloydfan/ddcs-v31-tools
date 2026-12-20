@@ -7,7 +7,10 @@
 // With OFF_VA and STRIDE, also copies four 32-bit words at OFF_VA + i*STRIDE (the work offsets, float32, all in
 // one page) to byte 80 of the sector. Byte 96 holds a flags word: bit 0 = offsets present and plausible.
 //
-// VA is the virtual address of the 4-word marker (512,512,512,512) that precedes the X,Y,Z,A counters.
+// VA is the virtual address of the 4 per-axis status words that precede the X,Y,Z,A counters: 512 (0x200) when the
+// axis is idle, 0x200 plus low flag bits while it homes or moves (seen: 545 homing X, 529 homing Y). Every read
+// checks that all four have the form 0x200..0x23f, which still rejects the wrong memory; the words are copied to
+// byte 100 of the sector (int32 x4) so the reader can tell idle from busy.
 // Each update reads 32 bytes (marker + counters) from /dev/mem at the page's physical address, checks the
 // marker, and writes one 512-byte sector: "CNCPOS2 <seq> <ms>\n" text, counters at byte 64. It re-reads
 // the page's physical address from /proc/PID/pagemap every second. On any mismatch or error it writes a
@@ -87,10 +90,11 @@ void _start_c(int argc, char **argv) {
         }
         s32 w[8];
         if (pread(mem, w, 32, ph) != 32) stop("read");
-        if (w[0] != 512 || w[1] != 512 || w[2] != 512 || w[3] != 512) stop("marker");
+        for (int i = 0; i < 4; i++) if (((u32)w[i] & ~0x3fu) != 0x200u) stop("marker");
         for (int i = 0; i < 512; i++) sec[i] = 0;
         p = put(sec, "CNCPOS2 "); p = putu(p, ++seq); *p++ = ' '; p = putu(p, now - start); *p = '\n';
         s32 *c = (s32 *)(sec + 64); c[0] = w[4]; c[1] = w[5]; c[2] = w[6]; c[3] = w[7];
+        s32 *st = (s32 *)(sec + 100); st[0] = w[0]; st[1] = w[1]; st[2] = w[2]; st[3] = w[3];
         if (oph) {
             u32 o[4]; int ok = 1;
             for (int i = 0; i < 4; i++) {

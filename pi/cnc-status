@@ -35,12 +35,15 @@ STEPS = (320, 320, 320, 640)   # pulses per unit, settings #34-#36 and #38
 
 
 def pos(fd):
-    """(seq, (x, y, z, a)) from the position record, or None."""
+    """(seq, (x, y, z, a), work or None) from the position record, or None. Sets pos.status (4 status words or None)."""
+    pos.status = None
     sec = os.pread(fd, 1024, 0)
     f = sec.split(b'\n', 1)[0].split()
     if len(f) == 3 and f[0] == b'CNCPOS2' and f[1].isdigit():      # posrd: one sector, counters at byte 64
         counts = struct.unpack_from('<4i', sec, 64)
         mach = tuple(c / k for c, k in zip(counts, STEPS))
+        status = struct.unpack_from('<4i', sec, 100)                  # per-axis status words: 512 = idle
+        pos.status = status if all(v & ~0x3f == 0x200 for v in status) else None
         if struct.unpack_from('<I', sec, 96)[0] & 1:                 # work offsets present (float32 at byte 80)
             off = struct.unpack_from('<4f', sec, 80)
             return int(f[1]), mach, tuple(m - o for m, o in zip(mach, off))
@@ -71,7 +74,8 @@ def stream(fd):
         now = time.monotonic()
         if p and p[0] != last or now - sent >= 1:
             msg = {'seq': p[0], 'mach': [round(v, 4) for v in p[1]],
-                   'work': [round(v, 4) for v in p[2]] if p[2] else None} if p else {'seq': None, 'header': head}
+                   'work': [round(v, 4) for v in p[2]] if p[2] else None,
+                   'busy': [v != 512 for v in pos.status] if pos.status else None} if p else {'seq': None, 'header': head}
             if not p and head.startswith('CNCPOS2'): msg['header'] = head      # STOP reason or END
             sys.stdout.write(json.dumps(msg, separators=(',', ':')) + '\n'); sys.stdout.flush()
             last, sent = p[0] if p else None, now
@@ -114,6 +118,7 @@ def main():
         if not p: sys.exit('no position record: ' + os.pread(fd, 64, 0).split(b'\n')[0].decode(errors='replace'))
         print('seq %d  machine X %.4f  Y %.4f  Z %.4f  A %.4f' % (p[0], *p[1]))
         if p[2]: print('        work    X %.4f  Y %.4f  Z %.4f  A %.4f' % p[2])
+        if pos.status: print('        status  ' + '  '.join('%s %d' % (a, v) for a, v in zip('XYZA', pos.status)))
         return
     if len(a) == 2 and a[0] == 'watchpos':
         end = time.time() + float(a[1]); last_seq = None; last_xyz = None; t_last = None; gaps = []; n = 0
