@@ -73,3 +73,18 @@ Diagnostic: `controller/probe-input/run.sh`.
 with `motion.out`'s bus transfers and corrupt its commands. It holds no position data and has no mmap. Read
 status from the screen (`/dev/fb0`) or from `motion.out`'s memory through `/proc/PID/pagemap` + `/dev/mem`,
 which never touch the bus.
+
+## Clearer English screen text (`eng`, 20 Dec 2026)
+The English UI text is the plain-text file `eng` in nand1-1. `tools/build_eng.py` reads the backup copy (checks its
+sha256 against the backup manifest), rewrites only quoted label/option text (menus, status words, homing and probe
+prompts, parameter names), checks lengths and that every other byte is unchanged, and writes
+`controller/build/eng-english/install/eng` and `controller/build/eng-restore/install/eng` (the original, byte for byte).
+`build_rc_patch.py` wipes `controller/build`, so run `build_eng.py` after it. The 2nd menu now reads
+`X-:go 0 Y-:set 0 Z-:home`: "go 0" moves to work zero, "set 0" only zeroes the display, "home" moves to the switches.
+
+- **Install**: a stick with **only** `install/eng` from `eng-english`. Unplug the Pi and hub first. Power on with the
+  stick in, wait for the main screen, then delete `install/` from the stick (it is re-copied at every boot).
+- **Verify**: press 2nd and check the menu line above. Parameter pages should show e.g. "Enable limit switch X--".
+- **Restore**: same procedure with `install/eng` from `eng-restore`.
+- **Unknown**: whether the controller reads `eng` at every boot or only when the language changes. If the old text still
+  shows after a reboot, set #1 (language) to 1, then back to 0 (Eng), and reboot.
