@@ -1,0 +1,62 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tap keys on the controller through the Pi's USB keyboard (/dev/hidg0). Runs as root (sudoers, like cnc-put).
+
+  cnc-key KEY [KEY ...]     tap each key in turn: press, hold 60 ms, release, wait 150 ms
+  cnc-key --list            print the allowed keys
+
+Every tap is a complete press and release inside this one process, so no network loss can leave a key held:
+the worst a lost message does is skip a tap. Only the keys below exist here. Start, pause, go-to-zero, home,
+probe, try-cut, page, eject and spindle keys are deliberately absent.
+"""
+import os, select, subprocess, sys, time
+
+KEYS = {   # name: (HID usage code, what it does on the controller, per the DDCS V3.1 manual 3.5)
+    'x-': (0x50, 'Left arrow: jog X-'),   'x+': (0x4f, 'Right arrow: jog X+'),
+    'y-': (0x51, 'Down arrow: jog Y-'),   'y+': (0x52, 'Up arrow: jog Y+'),
+    'z-': (0x4e, 'Page Down: jog Z-'),    'z+': (0x4b, 'Page Up: jog Z+'),
+    'step': (0x5d, 'Keypad 5: next jog distance (#2020-#2023)'),
+    'mode': (0x43, 'F10: next manual mode (CONT / STEP / MPG)'),
+    'zero-all': (0x3f, 'F6: set work zero, all axes, no movement'),
+}
+HOLD, GAP = 0.06, 0.15
+
+
+def main():
+    a = sys.argv[1:]
+    if a == ['--list']:
+        for k, (_, d) in KEYS.items(): print(f'{k:9} {d}')
+        return 0
+    if not a or len(a) > 8 or any(k not in KEYS for k in a):
+        print('usage: cnc-key KEY [KEY ...] (up to 8); see cnc-key --list', file=sys.stderr); return 2
+    try: return tap(a)
+    except (OSError, TimeoutError) as e:
+        # A press may be queued or delivered without its release. Unplugging the device flushes the queue and makes
+        # the controller drop every held key, so reconnect the whole gadget rather than risk a held key.
+        subprocess.run(['systemctl', 'restart', 'cnc-stick'], timeout=30)
+        print(f'key not delivered ({e or type(e).__name__}); USB reconnected so no key can stay held', file=sys.stderr)
+        return 1
+
+
+def send(fd, report):
+    """Write one report and wait until the controller has read it; never blocks for more than 0.5 s."""
+    p = select.poll(); p.register(fd, select.POLLOUT)
+    if not p.poll(500): raise TimeoutError('the controller is not reading the keyboard')
+    os.write(fd, report)
+    if not p.poll(500): raise TimeoutError('the controller did not read the key report')
+
+
+def tap(a):
+    fd = os.open('/dev/hidg0', os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        for k in a:
+            send(fd, bytes([0, 0, KEYS[k][0], 0, 0, 0, 0, 0]))
+            time.sleep(HOLD)
+            send(fd, bytes(8))
+            time.sleep(GAP)
+    finally:
+        os.close(fd)
+    return 0
+
+
+if __name__ == '__main__': sys.exit(main())
