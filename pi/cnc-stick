@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Runs on the Pi as root. Presents IMG to the USB host as a read-only USB stick.
+# Runs on the Pi as root. Presents IMG to the USB host as a USB stick, read-only unless RO=0.
 # Usage: cnc-stick start|stop
-IMG=/var/lib/cnc-stick/stick.img
+IMG=${CNC_STICK_IMG:-/var/lib/cnc-stick/stick.img}
+RO=${CNC_STICK_RO:-1}   # cnc-probe sets 0 for a bench session
 G=/sys/kernel/config/usb_gadget/cncstick
 
 stop() {
@@ -34,7 +35,7 @@ start() {
   echo 0xc0 > "$G/configs/c.1/bmAttributes"   # self-powered
   L="$G/functions/mass_storage.0/lun.0"
   echo 1 > "$L/removable"
-  echo 1 > "$L/ro"
+  echo $RO > "$L/ro"
   echo "CNC     Virtual stick   0001" > "$L/inquiry_string"
   echo "$IMG" > "$L/file"
   ln -s "$G/functions/mass_storage.0" "$G/configs/c.1/"

@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Bench only, run as root on the Pi. Offers a WRITABLE stick holding ddcs/run.sh for one controller boot.
+#   cnc-probe start RUN_SH   build a fresh probe stick and offer it instead of the job stick
+#   cnc-probe finish         detach it, copy ddcs/probe out to /home/<user>/probe-<time>, restore the job stick
+set -e
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+IMG=/var/lib/cnc-stick/probe.img
+M=/run/cnc-probe-mnt
+case "$1" in
+start)
+  [ -f "$2" ] || { echo "usage: $0 start RUN_SH" >&2; exit 2; }
+  rm -f $IMG; truncate -s 64M $IMG
+  printf 'label: dos\nstart=2048, type=e\n' | sfdisk -q $IMG
+  DEV=$(losetup -f --show -o 1048576 $IMG); mkfs.vfat -n CNCPROBE $DEV >/dev/null; losetup -d $DEV
+  mkdir -p $M; mount -o loop,offset=1048576 -t vfat $IMG $M
+  mkdir -p $M/ddcs; cp "$2" $M/ddcs/run.sh; umount $M
+  systemctl stop cnc-stick
+  CNC_STICK_IMG=$IMG CNC_STICK_RO=0 /usr/local/sbin/cnc-stick start
+  echo "probe stick offered; reboot the controller" ;;
+finish)
+  /usr/local/sbin/cnc-stick stop
+  OUT=/home/${SUDO_USER:-cnc}/probe-$(date +%Y%m%d-%H%M%S)
+  mkdir -p $M; mount -o loop,offset=1048576,ro -t vfat $IMG $M
+  cp -r $M/ddcs/probe $OUT || echo "no ddcs/probe on the stick"
+  umount $M; chown -R ${SUDO_USER:-cnc} $OUT 2>/dev/null || true
+  systemctl start cnc-stick
+  echo "results in $OUT; job stick restored" ;;
+*) echo "usage: $0 start RUN_SH | finish" >&2; exit 2 ;;
+esac

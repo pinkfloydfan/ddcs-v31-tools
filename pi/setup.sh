@@ -10,6 +10,7 @@ for c in sfdisk mkfs.vfat losetup; do command -v $c >/dev/null || { echo "missin
 
 install -m 755 cnc-stick /usr/local/sbin/cnc-stick
 install -m 755 cnc-put /usr/local/sbin/cnc-put
+install -m 755 cnc-probe /usr/local/sbin/cnc-probe
 # The login user may run this one command as root without a password.
 echo "${SUDO_USER:?run with sudo} ALL=(root) NOPASSWD: /usr/local/sbin/cnc-put" > /run/cnc-put.sudoers
 visudo -cqf /run/cnc-put.sudoers
