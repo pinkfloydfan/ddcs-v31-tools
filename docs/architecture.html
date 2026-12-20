@@ -104,13 +104,15 @@ dump of its kernel shows the obvious idea &mdash; plug in a network adapter &mda
   </div>
   <div class="card">
     <h3>Pi Zero 2&nbsp;W &mdash; the bridge</h3>
-    <p>Poses as a USB stick to the controller. Runs no web server: homepi reaches it over SSH with a key
-    that can only run one fixed command (list, add a job, fetch the latest screen).</p>
+    <p>One USB device with three parts: a read-only job stick, a raw status disk, and a keyboard that can only tap
+    allow-listed keys. Runs no web server: homepi reaches it over SSH with a key locked to four commands
+    (<code>list</code>, <code>put</code>, <code>watch</code>, <code>key</code>).</p>
   </div>
   <div class="card">
     <h3>Controller &mdash; unchanged motion</h3>
     <p>Stock <code>motion.out</code> (patched only to start <code>rc.sh</code>) does all motion. A small
-    status agent of ours copies its screen to the bridge. Nothing of ours sends it commands.</p>
+    helper of ours reads position out of its memory, ten times a second. The only input from us is key taps,
+    exactly as from a USB keyboard.</p>
   </div>
 </div>
 
@@ -241,40 +243,58 @@ checked job and sends them alongside it. They use the same work zero, so you set
   running from a previous job is stopped.</li>
 </ul>
 
-<h2>Feedback: mirror the controller's own screen</h2>
+<h2>Feedback: live position from the controller's memory</h2>
 <p>
-Reading the machine's position out of <code>motion.out</code> would mean reverse-engineering it. There is an easier
-source of truth: the <b>screen</b>. The dump shows a plain Linux framebuffer, <code>/dev/fb0</code>, of exactly
-480&nbsp;&times;&nbsp;272 pixels at 16-bit colour (261,120&nbsp;bytes). It already shows coordinates, feed, spindle
-speed, run state and alarms. Copying it needs only BusyBox <code>dd</code>, which is on the controller.
+The first plan mirrored the screen (<code>/dev/fb0</code>, 480&nbsp;&times;&nbsp;272 RGB565). It works, but a frame
+takes about 0.4&nbsp;s to write, so it peaks near 0.5 frames a second. Instead, <code>motion.out</code> keeps the
+four axes' step counters in its heap at a fixed address, next to a fixed marker, and the G54 work offsets as floats
+nearby. Reading those gives exact machine and work position at 10&nbsp;Hz for about 0.5&nbsp;% CPU.
 </p>
 <ol class="flow">
-  <li><b>Status agent on the controller</b> <span>&mdash; a small shell script, run at low priority
-  (<code>nice -n 19</code>), copies <code>/dev/fb0</code> about once a second into a frame with a short header
-  (magic, sequence number, length, checksum).</span></li>
-  <li><b>Raw status disk</b> <span>&mdash; the Pi Zero presents a <i>second</i> small disk with no filesystem,
-  backed by a file in RAM. The agent writes frames straight to its sectors and syncs. No filesystem means neither side
-  can corrupt the other's view of it, and RAM means no SD-card wear.</span></li>
-  <li><b>Pi Zero reads it fresh</b> <span>&mdash; <code>cnc-status</code> reads the backing file, bypassing its
-  cache, checks the header and checksum, and returns the newest whole frame as a PNG. Torn or stale frames are dropped.</span></li>
-  <li><b>homepi shows it</b> <span>&mdash; the page shows the live screen and its age. Later, reading the fixed-position
-  digits off the frame gives structured status (position, running or idle) for an automatic idle check and
-  machine-coordinate fit checks.</span></li>
+  <li><b>Helper on the controller</b> <span>&mdash; <code>cnc-posrd</code>, a 4&nbsp;KB C program with no C library,
+  finds the physical page through <code>/proc/PID/pagemap</code> and reads 32 bytes from <code>/dev/mem</code>. It checks
+  the marker on every read and stops on any mismatch rather than report garbage. It never touches
+  <code>/dev/motion</code> or the hardware registers.</span></li>
+  <li><b>Started from flash</b> <span>&mdash; <code>rc.sh</code> starts <code>cnc-agent.sh</code>, which waits for
+  <code>motion.out</code>, finds the status disk by its marker and runs the helper, restarting it after a job send
+  reconnects the disks.</span></li>
+  <li><b>Raw status disk</b> <span>&mdash; the Pi presents a second, 4&nbsp;MB disk with no filesystem, backed by RAM.
+  The helper rewrites its first sector each update: sequence number, step counters, work offsets.</span></li>
+  <li><b>Live panel</b> <span>&mdash; the Pi streams each update as a JSON line (<code>watch</code>); homepi keeps one
+  stream open while someone views the page, which shows work and machine position with a freshness light and draws
+  the tool on the job preview.</span></li>
 </ol>
 <div class="note" style="border-left-color:var(--accent)">
-<b style="color:var(--accent)">Where the agent's code comes from.</b> <code>rc.sh</code> today runs
-<code>ddcs/run.sh</code> from a stick. The bridge must never be able to supply that. So the agent is installed into
-the controller's own flash with a <b>physical</b> install stick, and a new <code>rc.sh</code> starts it from there.
-The network path can only add <code>NAME.nc</code> files; it can't change controller code.
+<b style="color:var(--accent)">Where controller code comes from, and the limit of that rule.</b> Our helper is
+installed into the controller's own flash with a <b>physical</b> install stick. homepi's key cannot write
+<code>ddcs/</code> or <code>install/</code>. But the controller's boot script installs from any stick's
+<code>install/</code> folder, the Pi's included, and a USB device can claim to be anything. So <b>root on the Pi can
+change controller code at its next boot</b>. Keep the Pi's login locked down: SSH keys, no password logins, and
+reachable only over a VPN.
 </div>
+
+<h2>Jogging and work zero from the page</h2>
+<p>
+The Jog tab drives the controller through the bridge's keyboard, in <b>STEP mode only</b>. W/S, A/D and R/F jog
+Y, X and Z; 1&ndash;4 pick the controller's four jog distances; holding a key repeats steps. Each press is a complete
+tap inside the Pi, so a lost message cannot leave a key held. After every step homepi compares the live position
+with the expected move, rounded to motor steps, on that axis only; any mismatch, missed move or failed key locks the
+session. Holding stops within one step of letting go, losing focus or losing the network, and one hold is capped at
+100&nbsp;mm. Zero-all is checked by the work position reading 0.000 with no movement.
+</p>
+<p>
+Not available from the page, by design: reset, start, pause, home, go to zero, probe, spindle and continuous jog.
+The controller boots in RESET and ignores keys until Reset is pressed on its panel, so the page can do nothing
+after a power cycle until someone is at the machine. Jogging is off unless <code>CNC_WEB_JOG=1</code>.
+</p>
 
 <h2>How the pieces talk</h2>
 <table>
   <thead><tr><th>Link</th><th>How</th><th>Can do</th><th>Can't do</th></tr></thead>
   <tbody>
-    <tr><td>Browser &rarr; homepi</td><td>HTTP on the LAN, one password (stored as a scrypt hash), session cookie, slowed after wrong guesses</td><td>Upload, check, preview, send, view screen</td><td>Start, jog, change settings</td></tr>
-    <tr><td>homepi &rarr; Pi Zero</td><td>SSH with a dedicated key locked to one command (<code>restrict,command=</code>)</td><td>List, add or replace a job, fetch the latest frame</td><td>Get a shell, write <code>ddcs/</code> or <code>install/</code></td></tr>
-    <tr><td>Pi Zero &rarr; controller</td><td>USB mass storage: read-only job stick + raw status disk</td><td>Offer jobs; receive frames</td><td>Run anything on the controller</td></tr>
+    <tr><td>Browser &rarr; homepi</td><td>HTTP over Tailscale only, one password (stored as a scrypt hash), session cookie, locked out after wrong guesses</td><td>Upload, check, preview, send, watch position, step jog, zero all</td><td>Start, reset, home, go to zero, spindle, change settings</td></tr>
+    <tr><td>homepi &rarr; Pi Zero</td><td>SSH with a dedicated key locked to one command (<code>restrict,command=</code>)</td><td>List, add or replace a job, stream position, tap allow-listed keys</td><td>Get a shell, write <code>ddcs/</code> or <code>install/</code>, press any other key</td></tr>>
+    <tr><td>Pi Zero &rarr; controller</td><td>One USB device: read-only job stick, raw status disk, boot keyboard</td><td>Offer jobs; receive position; tap jog, step distance, mode and zero-all keys</td><td>Hold a key down; send keys the allow-list lacks</td></tr>
   </tbody>
 </table>
 <p>
@@ -304,11 +324,14 @@ The <code>send-job</code> command on a PC keeps working as a fallback.
     <tr><td>Recovery to stock firmware</td><td><span class="pill p-ok">Proven</span></td><td>Boot-time USB installer restores the original <code>motion.out</code>.</td></tr>
     <tr><td>Pi Zero as a USB stick</td><td><span class="pill p-ok">Proven</span></td><td>20 Dec: the controller lists and opens files from it. Pi on its own supply, 5&nbsp;V blocked in the cable.</td></tr>
     <tr><td>Sending a job while connected</td><td><span class="pill p-ok">Proven once</span></td><td>20 Dec: <code>send-job</code> swapped the image; the controller saw the new file after reconnecting. Needs more runs.</td></tr>
-    <tr><td>Web page on homepi</td><td><span class="pill p-no">To build</span></td><td>Design above.</td></tr>
+    <tr><td>Web page on homepi</td><td><span class="pill p-ok">Working</span></td><td>Upload, check, preview, send; Tailscale only.</td></tr>
+    <tr><td>Live position (machine + work)</td><td><span class="pill p-ok">Working</span></td><td>10&nbsp;Hz from <code>motion.out</code>'s memory; survives job sends; work offsets confirmed against panel zeroing.</td></tr>
+    <tr><td>Step jog and zero-all from the page</td><td><span class="pill p-ok">Bench</span></td><td>Motors disconnected: 0.01&nbsp;mm taps measured exactly, reversible to the step. Not yet used with motors.</td></tr>
+    <tr><td>Clearer English screen text</td><td><span class="pill p-no">Built, not installed</span></td><td><code>tools/build_eng.py</code> rewrites the controller's <code>eng</code> file from your own backup.</td></tr>
     <tr><td>Soft runs (BOX, AIR)</td><td><span class="pill p-no">To build</span></td><td>Generator + re-check. Prove on the bench with motors connected but the spindle disconnected.</td></tr>
-    <tr><td>Second (status) disk seen by the controller</td><td><span class="pill p-no">Unproven</span></td><td>Old kernel may not handle two disks on one device. The job stick must stay <code>/udisk-sda1</code>.</td></tr>
-    <tr><td>Screen copy without disturbing motion</td><td><span class="pill p-no">Unproven</span></td><td>192&nbsp;MHz CPU and 12&nbsp;Mbit/s USB. Compare a job's run time with and without the agent, motors disconnected first.</td></tr>
-    <tr><td>Remote keypresses</td><td><span class="pill p-no">Not planned</span></td><td>Could press Start or jog, and a dropped link could trigger the suspected stuck-jog.</td></tr>
+    <tr><td>Second (status) disk seen by the controller</td><td><span class="pill p-ok">Proven</span></td><td>Job stick stays <code>/udisk-sda1</code>; status disk is <code>sdb</code>.</td></tr>
+    <tr><td>Position helper without disturbing motion</td><td><span class="pill p-ok">Measured idle</span></td><td>0.5&nbsp;% CPU at 10&nbsp;Hz. Still to compare a real job's run time with and without it.</td></tr>
+    <tr><td>Continuous (held) jog</td><td><span class="pill p-no">Not planned</span></td><td>A lost key-up, or a hung Pi, would leave an axis running. Hold-to-repeat steps instead.</td></tr>
   </tbody>
 </table>
 
@@ -316,15 +339,15 @@ The <code>send-job</code> command on a PC keeps working as a fallback.
 <div class="cards">
   <div class="card"><h3>Run from internal storage</h3><p>Copy each job into the controller's memory and run it from there, so a dropout can't interrupt a cut.</p></div>
   <div class="card"><h3>Never swap files mid-job</h3><p>Sending detaches the stick for a few seconds. Never while a job runs; the page also refuses when the screen shows one running.</p></div>
-  <div class="card"><h3>Status flows one way</h3><p>The controller only ever <i>writes</i> to the status disk and only <i>reads</i> the job stick. No command channel into it exists.</p></div>
+  <div class="card"><h3>Narrow input</h3><p>The controller only <i>writes</i> the status disk and only <i>reads</i> the job stick. The only input is allow-listed key taps, each checked against the live position.</p></div>
   <div class="card"><h3>Controller code comes by hand</h3><p>Anything that runs on the controller is installed with a physical stick, never over the network.</p></div>
-  <div class="card"><h3>LAN only</h3><p>No port forwarding to homepi. For remote access, use a VPN.</p></div>
+  <div class="card"><h3>VPN only</h3><p>No port forwarding. homepi listens only on Tailscale; the Pi should too.</p></div>
   <div class="card"><h3>A person commits the cut</h3><p>Automation prepares, checks, delivers and reports. Pressing Start &mdash; and stopping &mdash; stays with you.</p></div>
 </div>
 
 <footer>
-Jingyan 4060 · DDCS V3.1 (JYS4), firmware 2020-01-08-112 · architecture v2 draft, 20 Dec 2026 (replaces the 18 Dec draft).
-Findings in <code>analysis/networking-verdict.md</code>; bridge setup in <code>pi/</code>. Soft runs, the status disk and the screen mirror are design intent, not yet tested.
+Jingyan 4060 · DDCS V3.1 (JYS4), firmware 2020-01-08-112 · architecture v3, 20 Dec 2026.
+Findings in <code>analysis/</code>; bridge in <code>pi/</code>; controller helper in <code>controller/</code>; page in <code>web/</code>. Soft runs are still design intent.
 </footer>
 </div>
 </body>

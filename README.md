@@ -6,7 +6,7 @@ checker that runs on your PC:
 | | What it does | Status |
 |---|---|---|
 | **1. Survey** | Gets the controller to describe itself and back itself up to a USB stick | Working |
-| **2. Bridge** | Sends checked jobs over Wi-Fi, using a Raspberry Pi that poses as a USB stick | Jobs working; status not built |
+| **2. Bridge** | A Raspberry Pi poses as a USB stick, a status disk and a keyboard: send jobs, see live position, step-jog | Working on one unit |
 | **Job checker** | Checks G-code and previews it in 3D on your PC; never talks to the machine | Working |
 
 > ⚠️ **CNC machines can injure you, and patching can brick the controller.** Patch with the motors and spindle
@@ -40,7 +40,10 @@ Tested on one unit. Other units and firmware versions may differ.
 The survey showed that the controller has no TCP/IP support, so it can't join a network
 ([details](analysis/networking-verdict.md)). Instead a Pi Zero 2 W poses as a USB stick:
 
-    PC <-> Wi-Fi <-> Pi <-> virtual USB stick <-> controller
+    browser <-> VPN <-> web page (any Ubuntu 24.04 box) <-> SSH <-> Pi <-> one USB cable <-> controller
+
+Over that one cable the Pi is three devices: a read-only **job stick**, a raw **status disk** the controller writes
+its position into, and a **keyboard** that can only tap jog, jog-distance, mode and zero-all keys.
 
 **Working (one unit, 20 Dec 2026):** `tools/send-job` checks a job, then puts it on the Pi's virtual stick. The
 stick disconnects for about 4 seconds while it changes, so never send while a job runs. Copy jobs to the
@@ -65,12 +68,27 @@ sudo cnc-web-passwd                           # set the page password (10+ chara
 ```
 
 The installer prints an SSH key line; append it to `~/.ssh/authorized_keys` of the bridge's login user, and put the
-bridge's host key in `/var/lib/cnc-web/.ssh/known_hosts`. That key can only run `list` and `put` through
-`pi/cnc-gate`. The page has no Start, jog or stop control.
+bridge's host key in `/var/lib/cnc-web/.ssh/known_hosts`. That key can only run `list`, `put`, `watch` and `key`
+(allow-listed keys only) through `pi/cnc-gate`.
 
-**Planned:** soft runs (box trace and air cut) and a mirror of the controller's screen for feedback (proven on the
-bench, see `analysis/screen-probe-2026-12-20.md`). Start stays a physical button and the E-stop stays
-hard-wired. See the [architecture](docs/architecture.html).
+**Live position** (needs the patch): `controller/posrd/` is a tiny C helper that reads the step counters and work
+offsets out of `motion.out`'s memory, 10 times a second, and writes them to the status disk. Build it with
+`arm-linux-gnueabi-gcc` (see its Makefile), run `tools/build_rc_patch.py`, and install
+`controller/build/stage4-status-agent/` with a physical stick (see `docs/bench-notes.md`). The page then shows work
+and machine position and draws the tool on each job's preview. The memory addresses are for firmware
+2020-01-08-112 only; the helper checks a marker on every read and stops if it doesn't match.
+
+**Jog tab** (off unless `CNC_WEB_JOG=1` in `/etc/cnc-web/config`): W/S, A/D, R/F jog Y, X, Z in the controller's
+STEP mode, 1-4 pick the jog distance, holding repeats steps, plus a work-zero workflow. Every step is checked against
+the live position and any mismatch locks the tab. The page cannot reset, start, home, go to zero, probe or run the
+spindle, and the controller ignores keys until Reset is pressed on its panel. Turn it on only once your limit
+switches work, and stay at the E-stop.
+
+**Clearer English screen text:** `tools/build_eng.py` rewrites the controller's `eng` text file from your own backup
+(install and restore sets in `controller/build/`).
+
+**Planned:** soft runs (box trace and air cut). Start stays a physical button and the E-stop stays hard-wired. See
+the [architecture](docs/architecture.html).
 
 ## Job checker
 ```bash
@@ -87,8 +105,9 @@ It does **not** check clamps, tool length or diameter, holder collisions or a wr
 - **Stock firmware is open too.** At boot it copies `install/*` from any stick over its own files, so
   restoring the original `motion.out` removes our hook but does not make the USB port safe.
 - **If a networked device acts as the stick** (the Pi), anyone who can write to `ddcs/` or `install/` on it
-  controls the machine. `cnc-put` only writes `NAME.nc` files to the stick's root folder, and the Pi's login
-  is effectively root, so give it a strong password or SSH keys only.
+  controls the machine. `cnc-put` only writes `NAME.nc` files to the stick's root folder, but the Pi's login
+  is effectively root, and with the keyboard it can also press jog keys. Use SSH keys only (no password
+  logins) and make the Pi reachable only over a VPN.
 - **Keep dumps private.** `recon.sh` leaves out the usual credential files in `/etc`, but the dump still
   holds vendor firmware and your settings. Dumps made before this change also contain `/etc/shadow`.
 
