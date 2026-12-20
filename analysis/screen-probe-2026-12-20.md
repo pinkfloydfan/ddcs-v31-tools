@@ -27,3 +27,19 @@ they show vendor UI).
   cache when reading.
 - `/sys/block` lists only `sda` (plus mtd, loop, ram).
 - The probe started 8.5 s after boot; the first frame (14 s) was the blank splash.
+
+# Status-disk probe, 20 Dec 2026 (second run)
+
+`controller/probe-status/run.sh` with the Pi offering two LUNs (`cnc-probe start run.sh --status`). Raw results
+in `analysis/recon-2026-12-20-probe-status/` (git-ignored).
+
+- **Two LUNs work.** The old kernel enumerated LUN 0 as `sda` (probe stick, mounted at `/udisk-sda1` as usual)
+  and LUN 1 as `sdb` (4 MiB raw, "unknown partition table", not mounted). The Pi was behind a USB hub (1-1.1)
+  and that worked too.
+- **Live frames work.** 180 frames in 376 s (one every 2.1 s: about 1.1 s to write a frame and its two headers
+  with `conv=fsync`, plus a 1 s sleep). The Pi read 60 in a row with no torn reads and no gap over 2.6 s.
+- The firmware's file page lists `sdb` as a location. It has no filesystem; never format or delete there.
+- Screen states seen: 复位 reset, 设备忙 busy, 空闲 idle; mode 连续 continuous and 仿真 simulation (what the
+  simulation mode does is not yet known). One grab caught the screen mid-redraw.
+- motion.out CPU over the run: 21.9 s user + 1.1 s system in 376 s (about 6%), with the user jogging and browsing.
+  Load average 4.1 at the end, mostly our processes waiting on fsync. The timing test under a running job is still to do.

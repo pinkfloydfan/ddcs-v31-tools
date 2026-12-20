@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Read the controller's screen from the raw status disk.
+
+  cnc-status init            (root) create the status disk in RAM, marked CNCSTAT0
+  cnc-status frame OUT.png   save the newest complete frame
+  cnc-status watch SECONDS   report frame rate, torn reads and gaps
+"""
+import os, struct, sys, time, zlib
+
+IMG = '/dev/shm/cnc-status.img'
+W, H, OFF = 480, 272, 4096
+SIZE = W * H * 2
+
+
+def header(fd):
+    f = os.pread(fd, 512, 0).split(b'\n', 1)[0].split()
+    if len(f) >= 3 and f[0] == b'CNCSTAT1': return f[1].decode(), int(f[2]), f[3].decode() if len(f) > 3 else ''
+    return None
+
+
+def grab(fd):
+    """Newest complete frame as (seq, controller uptime, bytes), or None if one is being written."""
+    h1 = header(fd)
+    if not h1 or h1[0] != 'R': return None
+    data = os.pread(fd, SIZE, OFF)
+    return (h1[1], h1[2], data) if header(fd) == h1 else None
+
+
+def png(data):
+    rows = bytearray()
+    for y in range(H):
+        rows.append(0)
+        for (p,) in struct.iter_unpack('<H', data[y * W * 2:(y + 1) * W * 2]):
+            r, g, b = p >> 11, (p >> 5) & 63, p & 31
+            rows += bytes(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)))
+    c = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+    return b'\x89PNG\r\n\x1a\n' + c(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) + c(b'IDAT', zlib.compress(bytes(rows), 6)) + c(b'IEND', b'')
+
+
+def main():
+    a = sys.argv[1:]
+    if a == ['init']:
+        with open(IMG, 'wb') as f: f.write(b'CNCSTAT0\n'.ljust(512, b'\0')); f.truncate(4 * 1024 * 1024)
+        os.chmod(IMG, 0o644); return
+    fd = os.open(IMG, os.O_RDONLY)
+    if len(a) == 2 and a[0] == 'frame':
+        for _ in range(20):
+            g = grab(fd)
+            if g: open(a[1], 'wb').write(png(g[2])); print(f'frame {g[0]} (controller uptime {g[1]})'); return
+            time.sleep(0.1)
+        sys.exit('no complete frame yet: ' + str(header(fd)))
+    if len(a) == 2 and a[0] == 'watch':
+        end = time.time() + float(a[1]); last = None; seen = torn = 0; gaps = []; t_last = None
+        while time.time() < end:
+            h = header(fd)
+            if h and h[0] == 'R' and h[1] != last:
+                g = grab(fd)
+                if g is None: torn += 1
+                else:
+                    now = time.time()
+                    if t_last: gaps.append(now - t_last)
+                    if last is not None and g[0] != last + 1: print(f'skipped {last + 1}..{g[0] - 1}')
+                    last, t_last = g[0], now; seen += 1
+            time.sleep(0.05)
+        rate = f'{len(gaps) / sum(gaps):.2f}/s, longest gap {max(gaps):.1f} s' if gaps else 'n/a'
+        print(f'frames {seen}, torn reads {torn}, rate {rate}, last header {header(fd)}'); return
+    sys.exit(__doc__)
+
+
+if __name__ == '__main__': main()

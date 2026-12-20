@@ -4,12 +4,14 @@
 # Usage: cnc-stick start|stop
 IMG=${CNC_STICK_IMG:-/var/lib/cnc-stick/stick.img}
 RO=${CNC_STICK_RO:-1}   # cnc-probe sets 0 for a bench session
+STATUS=${CNC_STATUS_IMG:-}   # optional second disk: raw, writable, for status frames
 G=/sys/kernel/config/usb_gadget/cncstick
 
 stop() {
   [ -d "$G" ] || return 0
   echo "" > "$G/UDC" 2>/dev/null
   rm -f "$G/configs/c.1/mass_storage.0"
+  [ -d "$G/functions/mass_storage.0/lun.1" ] && rmdir "$G/functions/mass_storage.0/lun.1"
   rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1" \
         "$G/functions/mass_storage.0" "$G/strings/0x409" "$G"
 }
@@ -38,6 +40,12 @@ start() {
   echo $RO > "$L/ro"
   echo "CNC     Virtual stick   0001" > "$L/inquiry_string"
   echo "$IMG" > "$L/file"
+  if [ -n "$STATUS" ]; then
+    L1="$G/functions/mass_storage.0/lun.1"; mkdir -p "$L1"
+    echo 0 > "$L1/removable"; echo 0 > "$L1/ro"
+    echo "CNC     Status disk     0001" > "$L1/inquiry_string"
+    echo "$STATUS" > "$L1/file"
+  fi
   ln -s "$G/functions/mass_storage.0" "$G/configs/c.1/"
   ls /sys/class/udc | head -1 > "$G/UDC"
 }

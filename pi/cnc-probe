@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Bench only, run as root on the Pi. Offers a WRITABLE stick holding ddcs/run.sh for one controller boot.
-#   cnc-probe start RUN_SH   build a fresh probe stick and offer it instead of the job stick
+#   cnc-probe start RUN_SH [--status]   build a fresh probe stick and offer it instead of the job stick;
+#                                       --status adds the raw status disk (cnc-status init)
 #   cnc-probe finish         detach it, copy ddcs/probe out to /home/<user>/probe-<time>, restore the job stick
 set -e
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -16,7 +17,12 @@ start)
   mkdir -p $M; mount -o loop,offset=1048576 -t vfat $IMG $M
   mkdir -p $M/ddcs; cp "$2" $M/ddcs/run.sh; umount $M
   systemctl stop cnc-stick
-  CNC_STICK_IMG=$IMG CNC_STICK_RO=0 /usr/local/sbin/cnc-stick start
+  if [ "$3" = --status ]; then
+    /usr/local/sbin/cnc-status init
+    CNC_STATUS_IMG=/dev/shm/cnc-status.img CNC_STICK_IMG=$IMG CNC_STICK_RO=0 /usr/local/sbin/cnc-stick start
+  else
+    CNC_STICK_IMG=$IMG CNC_STICK_RO=0 /usr/local/sbin/cnc-stick start
+  fi
   echo "probe stick offered; reboot the controller" ;;
 finish)
   /usr/local/sbin/cnc-stick stop
