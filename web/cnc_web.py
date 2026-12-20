@@ -10,6 +10,7 @@ Configuration comes from environment variables (set in /etc/cnc-web/config by in
   CNC_WEB_BRIDGE    SSH target of the bridge                default cnc@cnc-bridge.local
   CNC_WEB_BRIDGE_CMD  test only: a local command used instead of SSH to the bridge
 The page cannot start, jog or stop the machine. Sending only puts a checked NAME.nc on the virtual stick.
+The live panel reads position through the bridge's read-only "watch" command, only while someone is viewing.
 """
 import hashlib, hmac, html, http.server, json, os, pathlib, re, resource, secrets, shlex, shutil
 import socket, subprocess, sys, threading, time, urllib.parse
@@ -87,6 +88,59 @@ def bridge(args, data=None, timeout=60):
         return False, 'the bridge did not answer in time'
 
 
+class Feed:
+    """Keeps one "watch" stream from the bridge open while the page is being viewed, and remembers the latest line."""
+    IDLE_STOP = 30            # seconds without a viewer before the stream is closed
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.msg, self.t_line, self.t_seq, self.seq = None, 0.0, 0.0, None
+        self.err, self.viewed, self.thread = 'starting', 0.0, None
+
+    def cmd(self):
+        if BRIDGE_CMD: return shlex.split(BRIDGE_CMD) + ['watch']
+        return ['ssh', '-i', str(STATE / '.ssh/id_ed25519'), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8',
+                '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
+                '-o', f'UserKnownHostsFile={STATE / ".ssh/known_hosts"}', '-o', 'StrictHostKeyChecking=yes', BRIDGE, 'watch']
+
+    def run(self):
+        while time.monotonic() - self.viewed < self.IDLE_STOP:
+            try:
+                proc = subprocess.Popen(self.cmd(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            except OSError as e:
+                with self.lock: self.err = str(e)
+                time.sleep(3); continue
+            try:
+                for line in proc.stdout:
+                    try: m = json.loads(line)
+                    except ValueError: continue
+                    now = time.monotonic()
+                    with self.lock:
+                        self.msg, self.t_line, self.err = m, now, None
+                        if m.get('seq') is not None and m['seq'] != self.seq: self.seq, self.t_seq = m['seq'], now
+                    if now - self.viewed > self.IDLE_STOP: break
+            finally:
+                proc.kill(); proc.wait()
+                tail = proc.stderr.read().decode(errors='replace').strip()[-200:]
+                with self.lock: self.err = tail or 'the bridge closed the position stream'
+            if time.monotonic() - self.viewed < self.IDLE_STOP: time.sleep(3)
+        with self.lock: self.thread = None
+
+    def status(self):
+        now = time.monotonic()
+        with self.lock:
+            self.viewed = now
+            if not self.thread:
+                self.thread = threading.Thread(target=self.run, daemon=True); self.thread.start()
+            m = self.msg or {}
+            return {'mach': m.get('mach'), 'work': m.get('work'), 'header': m.get('header'),
+                    'line_age': round(now - self.t_line, 2) if self.t_line else None,
+                    'pos_age': round(now - self.t_seq, 2) if self.t_seq else None, 'error': self.err}
+
+
+feed = Feed()
+
+
 def fmt(v): return f'{v:g}'
 
 
@@ -99,6 +153,8 @@ pre{white-space:pre-wrap;background:#edeae3;padding:10px;border-radius:6px;font-
 input[type=number]{width:6em}button{font-size:16px;padding:8px 16px}iframe{width:100%;height:620px;border:1px solid #d9d6cf;border-radius:8px}
 table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:4px 8px;border-bottom:1px solid #d9d6cf}
 nav{display:flex;justify-content:space-between;align-items:center}a{color:#b45309}
+.live{display:grid;grid-template-columns:auto repeat(4,1fr);gap:2px 14px;font:15px/1.4 ui-monospace,monospace}
+.live b{font-family:system-ui,sans-serif}.big{font-size:22px;font-weight:700}#dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#999;margin-right:6px}
 @media(prefers-color-scheme:dark){body{background:#17191b;color:#e9eaec}.box{background:#1f2225;border-color:#33383d}pre{background:#24282c}}"""
 
 SAFETY = ('<p class="box warn"><b>This page never starts or moves the machine.</b> Copy each job to the '
@@ -110,6 +166,24 @@ def page(title, body, logged_in=True):
     return (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{html.escape(title)}</title><style>{CSS}</style></head><body><main>'
             f'<nav><h1><a href="/" style="color:inherit;text-decoration:none">CNC jobs</a></h1>{nav}</nav>{body}</main></body></html>')
+
+
+LIVE = """<div class="box"><h2 style="margin-top:0"><span id="dot"></span>Machine position <small id="lstate" style="font-weight:400">connecting...</small></h2>
+<div class="live"><b></b><b>X</b><b>Y</b><b>Z</b><b>A</b>
+<b>Work</b><span class="big" id="w0">-</span><span class="big" id="w1">-</span><span class="big" id="w2">-</span><span class="big" id="w3">-</span>
+<b>Machine</b><span id="m0">-</span><span id="m1">-</span><span id="m2">-</span><span id="m3">-</span></div>
+<p style="margin:8px 0 0;font-size:14px">Read from the controller about 10 times a second. Display only: it does not move the machine. Machine position is only meaningful after homing.</p></div>
+<script>
+(()=>{let busy=0;const $=i=>document.getElementById(i),f=v=>v==null?'-':v.toFixed(3);
+async function poll(){if(busy||document.hidden)return;busy=1;try{const r=await fetch('/status.json',{cache:'no-store'});
+const s=r.ok?await r.json():{error:r.status==401?'logged out':'page error '+r.status};let col='#b42318',txt;
+const a=s.pos_age;if(s.mach&&a!=null&&a<0.6){col='#15803d';txt='live'}else if(s.mach&&a!=null&&a<3){col='#b45309';txt='delayed '+a.toFixed(1)+' s'}
+else txt=s.header?'helper stopped: '+s.header:(s.error||(a!=null?'no update for '+a.toFixed(0)+' s':'no data'));
+$('dot').style.background=col;$('lstate').textContent=txt;
+for(let i=0;i<4;i++){$('m'+i).textContent=f(s.mach&&s.mach[i]);$('w'+i).textContent=f(s.work&&s.work[i]);$('w'+i).style.opacity=col=='#15803d'?1:.45}
+const pv=document.querySelector('iframe');if(pv&&pv.contentWindow)pv.contentWindow.postMessage({work:col=='#b42318'?null:s.work},'*')}
+catch(e){$('dot').style.background='#b42318';$('lstate').textContent='no connection to this page'}busy=0}
+setInterval(poll,100);poll()})()</script>"""
 
 
 UPLOAD_JS = """<script>
@@ -131,7 +205,7 @@ def home_page():
                         f'<td>{"sent" if m["sent"] else ""}</td></tr>')
     ok, listing = bridge(['list'], timeout=15)
     stick = f'<pre>{html.escape(listing) or "(empty)"}</pre>' if ok else f'<p class="bad">Bridge not reachable: {html.escape(listing)}</p>'
-    return page('CNC jobs', SAFETY + f"""
+    return page('CNC jobs', SAFETY + LIVE + f"""
 <div class="box"><h2 style="margin-top:0">Check a job</h2>
 <form id="up"><p><input type="file" id="file" accept=".nc,.tap,.txt" required></p>
 <p>Stock (mm): X <input type="number" id="sx" step="any" min="1" required> Y <input type="number" id="sy" step="any" min="1" required>
@@ -155,7 +229,8 @@ def job_page(jid, note=''):
     return page(m['name'], f"""{note}<h2>{html.escape(m['name'])}.nc</h2>
 <p>Stock {'x'.join(map(fmt, m['stock']))} mm, work zero at {','.join(map(fmt, m['origin']))} · {m['size']:,} bytes</p>
 {verdict}<pre>{html.escape(m['output'])}</pre>{send}
-<h2>Preview</h2><iframe src="/job/{jid}/preview" sandbox="allow-scripts" title="3D preview"></iframe>""")
+{LIVE}<h2>Preview</h2><p>The orange marker is the tool, placed from the controller's work position. If it is not where you expect, the work zero is not where the job assumes.</p>
+<iframe src="/job/{jid}/preview" sandbox="allow-scripts" title="3D preview"></iframe>""")
 
 
 # ---------- HTTP ----------
@@ -202,10 +277,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         if not self.authed():
+            if path == '/status.json': return self.send(401, '{"error": "logged out"}', 'application/json')
             if path != '/': return self.redirect('/')
             msg = '' if PWFILE.exists() else '<p class="bad">No password set yet. On the server run: sudo cnc-web-passwd</p>'
             return self.send(200, page('Log in', f'{msg}<form method="post" action="/login" class="box"><p><input type="password" name="pw" autofocus autocomplete="current-password"></p><button>Log in</button></form>', False))
         if path == '/': return self.send(200, home_page())
+        if path == '/status.json': return self.send(200, json.dumps(feed.status()), 'application/json')
         m = re.fullmatch(r'/job/([0-9a-f]{16}-[0-9.x]+-[-0-9.x]+)(/preview)?', path)
         if m and (JOBS / m[1] / 'meta.json').exists():
             if m[2]:

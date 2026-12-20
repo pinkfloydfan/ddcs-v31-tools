@@ -1,12 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Forced command for homepi's SSH key on the bridge (authorized_keys: restrict,command="/usr/local/sbin/cnc-gate").
-# Allows only: list | put NAME.nc SHA256. cnc-put checks the name and the data.
+# Allows only: list | put NAME.nc SHA256 | watch. cnc-put checks the name and the data; watch is read-only.
 set -f
 set -- $SSH_ORIGINAL_COMMAND
 case "$1:$#" in
   list:1) exec sudo -n /usr/local/sbin/cnc-put --list ;;
   put:3)  exec sudo -n /usr/local/sbin/cnc-put "$2" "$3" ;;
+  watch:1) exec /usr/local/sbin/cnc-status stream ;;
 esac
-echo "refused: only list and put are allowed" >&2
+echo "refused: only list, put and watch are allowed" >&2
 exit 1
