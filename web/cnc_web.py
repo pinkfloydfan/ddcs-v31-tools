@@ -314,7 +314,7 @@ This page cannot reset, start, home, go to zero or switch the spindle.</p><p>Whi
 <div class="keys">
 <div></div><div class="kc" data-k="w">W<small>Y+ back</small></div><div></div><div></div><div class="kc" data-k="r">R<small>Z up</small></div><div></div>
 <div class="kc" data-k="a">A<small>X−</small></div><div class="kc" data-k="s">S<small>Y− front</small></div><div class="kc" data-k="d">D<small>X+</small></div><div></div><div class="kc" data-k="f">F<small>Z down</small></div><div></div></div>
-<p style="font-size:14px">One key press = one step. Holding a key does not repeat. Keys work while this box is highlighted; click it if not.
+<p style="font-size:14px">Tap a key for one step; hold it to keep stepping (each step is checked; at most 100 mm per hold). Letting go stops after the current step. Keys work while this box is highlighted; click it if not.
 <b>Esc</b> ends the session. To stop a move: <b>E-stop or Reset on the machine.</b></p>
 <button id="jstop">End jog session [Esc]</button></div>
 <p id="jmsg"></p></div>
@@ -338,11 +338,19 @@ document.querySelectorAll('[data-arm]').forEach(b=>b.onclick=()=>post('arm',{{id
 document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>post('dist',{{idx:+b.dataset.i}}));
 $('jstop').onclick=()=>post('stop');
 $('zall').onclick=async()=>{{if(!confirm('Set work zero for X, Y, Z and A at the current position?'))return;const j=await post('zero-all');$('zmsg').textContent=j&&!j.error?'done: work reads 0.000':''}};
+let held=null;const HOLD_MAX=100;
+async function hold(k){{held=k;let moved=0;const c=document.querySelector('[data-k="'+k+'"]');c.classList.add('hit');
+try{{while(held===k&&st&&st.armed&&!st.locked){{const j=await post('step',{{axis:KEY[k][0],dir:KEY[k][1]}});if(!j||j.error)break;
+moved+=st.dist;if(moved>=HOLD_MAX-1e-9){{$('jmsg').className='';$('jmsg').textContent='Stopped after '+HOLD_MAX+' mm in one hold: let go and press again.';break}}}}}}
+finally{{c.classList.remove('hit');if(held===k)held=null}}}}
+const release=()=>{{held=null}};
 $('pad').addEventListener('keydown',e=>{{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key.toLowerCase();
-if(k==='escape'){{post('stop');return}}if(!st||!st.armed)return;
-if(KEY[k]){{e.preventDefault();if(e.repeat||pending||st.busy)return;const c=document.querySelector('[data-k="'+k+'"]');c.classList.add('hit');setTimeout(()=>c.classList.remove('hit'),250);
-post('step',{{axis:KEY[k][0],dir:KEY[k][1]}})}}else if('1234'.includes(k)&&k.length===1&&+k<=st.dists.length){{e.preventDefault();if(!e.repeat&&!pending)post('dist',{{idx:+k-1}})}}}});
-addEventListener('blur',()=>{{}});}})()</script>""")
+if(k==='escape'){{release();post('stop');return}}if(!st||!st.armed)return;
+if(KEY[k]){{e.preventDefault();if(e.repeat||held||pending||st.busy)return;hold(k)}}
+else if('1234'.includes(k)&&k.length===1&&+k<=st.dists.length){{e.preventDefault();if(!e.repeat&&!pending&&!held)post('dist',{{idx:+k-1}})}}}});
+$('pad').addEventListener('keyup',e=>{{if(e.key.toLowerCase()===held)release()}});
+$('pad').addEventListener('focusout',release);addEventListener('blur',release);document.addEventListener('visibilitychange',release);
+}})()</script>""")
 
 
 UPLOAD_JS = """<script>
