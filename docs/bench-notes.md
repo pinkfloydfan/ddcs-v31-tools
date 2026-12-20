@@ -49,6 +49,12 @@ checksum check) and is fully reversible — the original `motion.out` is kept an
    then delete `install/` from the stick. One stick is enough: if the controller fails to start, bring the stick to the PC,
    replace its `install/` with the one from `restore`, and boot with it again. Do not reformat a stick that passed stage 1.
 3. `restore`: puts the original `motion.out` back. Never cut power during an install.
+4. `stage4-status-agent` (20 Dec 2026): installs `rc.sh` v2, `cnc-agent.sh` and `cnc-posrd` (no `motion.out`). Use a
+   physical stick with **only** this `install/` folder, and unplug the Pi/hub first so the stick is the only disk.
+   After the controller starts, delete `install/` from the stick (the installer re-copies it at every boot). With the
+   Pi connected again, `cnc-status pos` on the Pi shows live position about 30 s after boot.
+   `agent-off` turns the agent off again (rc.sh stays; `restore` also stops it, since nothing starts rc.sh then).
+   While the agent is installed, don't run probes with `cnc-probe ... --status`: both would write the status disk.
 
 Never press the storage-format item: the firmware contains a handler that erases nand1-2 (saved jobs).
 Never run a job with a `ddcs/` stick inserted.
