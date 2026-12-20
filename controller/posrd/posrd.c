@@ -2,7 +2,10 @@
 // posrd: copy motion.out's step counters from physical RAM to the raw status disk, N times a second.
 // Runs on the DDCS V3.1 controller (ARM926, Linux 2.6.35). No C library: raw EABI system calls only.
 //
-//   posrd STATUS_DEV PID VA HZ SECONDS
+//   posrd STATUS_DEV PID VA HZ SECONDS [OFF_VA STRIDE]
+//
+// With OFF_VA and STRIDE, also copies four 32-bit words at OFF_VA + i*STRIDE (the work offsets, float32, all in
+// one page) to byte 80 of the sector. Byte 96 holds a flags word: bit 0 = offsets present and plausible.
 //
 // VA is the virtual address of the 4-word marker (512,512,512,512) that precedes the X,Y,Z,A counters.
 // Each update reads 32 bytes (marker + counters) from /dev/mem at the page's physical address, checks the
@@ -65,7 +68,9 @@ static u64 phys_of(u32 va) {             // 0 if not present
 }
 
 void _start_c(int argc, char **argv) {
-    if (argc != 6) quit(2);
+    if (argc != 6 && argc != 8) quit(2);
+    u32 ova = argc == 8 ? num(argv[6]) : 0, ostr = argc == 8 ? num(argv[7]) : 0;
+    if (ova && ((ova & 3) || (ostr & 3) || ((ova & 0xfff) + 3 * ostr + 4 > 0x1000))) quit(3);
     char path[32]; char *p = put(path, "/proc/"); p = putu(p, num(argv[2])); p = put(p, "/pagemap"); *p = 0;
     u32 va = num(argv[3]), hz = num(argv[4]), secs = num(argv[5]);
     if (hz < 1 || hz > 50 || (va & 3) || ((va & 0xfff) > 0xfff - 32)) quit(3);
@@ -73,16 +78,28 @@ void _start_c(int argc, char **argv) {
     pm = sys(SYS_open, (long)path, O_RDONLY, 0, 0, 0, 0); if (pm < 0) stop("pagemap");
     int mem = sys(SYS_open, (long)"/dev/mem", O_RDONLY, 0, 0, 0, 0); if (mem < 0) stop("devmem");
     u32 period = 1000 / hz, start = ms_now(), next = start, seq = 0, last_map = 0;
-    u64 ph = 0;
+    u64 ph = 0, oph = 0;
     while (ms_now() - start < secs * 1000u) {
         u32 now = ms_now();
-        if (!ph || now - last_map >= 1000) { ph = phys_of(va); last_map = now; if (!ph) stop("page-not-present"); }
+        if (!ph || now - last_map >= 1000) {
+            ph = phys_of(va); last_map = now; if (!ph) stop("page-not-present");
+            if (ova) oph = phys_of(ova);
+        }
         s32 w[8];
         if (pread(mem, w, 32, ph) != 32) stop("read");
         if (w[0] != 512 || w[1] != 512 || w[2] != 512 || w[3] != 512) stop("marker");
         for (int i = 0; i < 512; i++) sec[i] = 0;
         p = put(sec, "CNCPOS2 "); p = putu(p, ++seq); *p++ = ' '; p = putu(p, now - start); *p = '\n';
         s32 *c = (s32 *)(sec + 64); c[0] = w[4]; c[1] = w[5]; c[2] = w[6]; c[3] = w[7];
+        if (oph) {
+            u32 o[4]; int ok = 1;
+            for (int i = 0; i < 4; i++) {
+                if (pread(mem, &o[i], 4, oph + (u64)i * ostr) != 4) { ok = 0; break; }
+                u32 e = (o[i] >> 23) & 0xff;       // float32 exponent: reject NaN/inf and |v| >= 2^14 (16384)
+                if (e == 0xff || e > 127 + 13) ok = 0;
+            }
+            if (ok) { u32 *q = (u32 *)(sec + 80); for (int i = 0; i < 4; i++) q[i] = o[i]; *(u32 *)(sec + 96) = 1; }
+        }
         if (pwrite(dev, sec, 512, 0) != 512) stop("write");
         sys(SYS_fsync, dev, 0, 0, 0, 0, 0);
         next += period; now = ms_now();

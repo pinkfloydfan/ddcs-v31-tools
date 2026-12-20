@@ -9,6 +9,8 @@ exec </dev/null >/dev/null 2>&1
 BIN=/mnt/nand1-1/cnc-posrd
 VA=0x001b9c9c   # marker before the X,Y,Z,A counters; firmware 2020-01-08-112 only (checked on every read)
 HZ=10
+OFF=0x001d51ac   # work offsets X (float32, G54 = machine - work); Y, Z, A follow every 0x154 bytes
+OSTR=0x154
 [ -f $BIN ] || exit 0
 chmod 755 $BIN
 i=0
@@ -25,7 +27,7 @@ while [ -d /proc/$pid ]; do
     case "$(dd if=$d bs=7 count=1 2>/dev/null | tr -c 'A-Z0-9' .)" in CNCSTAT|CNCPOS2) DEV=$d ;; esac
   done
   if [ -n "$DEV" ]; then
-    nice -n 10 $BIN $DEV $pid $VA $HZ 86400
+    nice -n 10 $BIN $DEV $pid $VA $HZ 86400 $OFF $OSTR
     case "$(dd if=$DEV bs=40 count=1 2>/dev/null | tr -c ' -~' ' ')" in
       "CNCPOS2 STOP marker"*|"CNCPOS2 STOP page-not-present"*) exit 0 ;;
     esac
