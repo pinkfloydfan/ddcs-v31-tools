@@ -34,9 +34,13 @@ STEPS = (320, 320, 320, 640)   # pulses per unit, settings #34-#36 and #38
 
 def pos(fd):
     """(seq, (x, y, z, a)) from the position record, or None."""
-    f = os.pread(fd, 512, 0).split(b'\n', 1)[0].split()
-    if len(f) != 2 or f[0] != b'CNCPOS1': return None
-    counts = struct.unpack('<4i', os.pread(fd, 16, 512))
+    sec = os.pread(fd, 1024, 0)
+    f = sec.split(b'\n', 1)[0].split()
+    if len(f) == 3 and f[0] == b'CNCPOS2' and f[1].isdigit():      # posrd: one sector, counters at byte 64
+        counts = struct.unpack_from('<4i', sec, 64)
+    elif len(f) == 2 and f[0] == b'CNCPOS1':                        # shell probe: counters in sector 1
+        counts = struct.unpack_from('<4i', sec, 512)
+    else: return None
     return int(f[1]), tuple(c / k for c, k in zip(counts, STEPS))
 
 
@@ -80,7 +84,7 @@ def main():
         print(f'frames {seen}, torn reads {torn}, rate {rate}, last header {header(fd)}'); return
     if a == ['pos']:
         p = pos(fd)
-        if not p: sys.exit('no position record yet')
+        if not p: sys.exit('no position record: ' + os.pread(fd, 64, 0).split(b'\n')[0].decode(errors='replace'))
         print('seq %d  X %.4f  Y %.4f  Z %.4f  A %.4f' % (p[0], *p[1])); return
     if len(a) == 2 and a[0] == 'watchpos':
         end = time.time() + float(a[1]); last_seq = None; last_xyz = None; t_last = None; gaps = []; n = 0

@@ -28,3 +28,15 @@ attaches to `motion.out`, and `/dev/motion` is never opened (see bench notes).
   The limit is fork and fsync latency, not CPU starvation; motion.out still had idle time available.
 - For 10 Hz or more: a small native helper (no libc, raw syscalls, one process, one 512-byte write per
   update) should remove the fork cost. Needs an ARM EABI cross-compiler on the PC.
+
+## Native helper (controller/posrd), same day
+3.9 KB static ARM EABI binary, no libc, raw syscalls; one 512-byte sector + fsync per update, marker checked on
+every read. Run from the probe stick with the user jogging in continuous mode:
+
+| Target | Seen on the Pi | Median gap | 95% | Longest | posrd CPU | motion.out CPU |
+|---|---|---|---|---|---|---|
+| 10 Hz | 10.0/s | 101 ms | 102 ms | 446 ms | 0.5% | 4.5% |
+| 20 Hz | 18.7/s | 51 ms | 81 ms | 132 ms | 0.6% | 30.5% (more jogging) |
+
+Both phases ended cleanly (`CNCPOS2 END`), no marker failures. CPU per update fell from about 15% (shell) to
+under 1%. Build: `arm-linux-gnueabi-gcc` (Ubuntu package gcc-arm-linux-gnueabi), flags in the Makefile.
