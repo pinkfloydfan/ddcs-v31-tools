@@ -60,3 +60,10 @@ A wired HP keyboard works plugged straight into the controller but not through a
 W55FA93's USB 1.1 host appears unable to reach low-speed devices through a hub. Most basic keyboards are low
 speed. Use a full-speed keyboard (check on a PC: `lsusb -t` shows 12M, not 1.5M) or try a different hub.
 Diagnostic: `controller/probe-input/run.sh`.
+
+## Never open /dev/motion from our code (20 Dec 2026)
+`motiondev.ko` is a thin bus driver: `motion_ioctl` drives an external motion chip through GPIO
+(`ADDROUT`, `DATAOUT`, `RD_DATA`, `WR_DATA`) with no locking seen. A second user of `/dev/motion` could interleave
+with `motion.out`'s bus transfers and corrupt its commands. It holds no position data and has no mmap. Read
+status from the screen (`/dev/fb0`) or from `motion.out`'s memory through `/proc/PID/pagemap` + `/dev/mem`,
+which never touch the bus.

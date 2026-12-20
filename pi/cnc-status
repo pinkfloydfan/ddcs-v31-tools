@@ -5,6 +5,8 @@
   cnc-status init            (root) create the status disk in RAM, marked CNCSTAT0
   cnc-status frame OUT.png   save the newest complete frame
   cnc-status watch SECONDS   report frame rate, torn reads and gaps
+  cnc-status pos             print the latest position (X Y Z in mm, A in units)
+  cnc-status watchpos SECONDS   report position update rate and gaps, and print each change
 """
 import os, struct, sys, time, zlib
 
@@ -25,6 +27,17 @@ def grab(fd):
     if not h1 or h1[0] != 'R': return None
     data = os.pread(fd, SIZE, OFF)
     return (h1[1], h1[2], data) if header(fd) == h1 else None
+
+
+STEPS = (320, 320, 320, 640)   # pulses per unit, settings #34-#36 and #38
+
+
+def pos(fd):
+    """(seq, (x, y, z, a)) from the position record, or None."""
+    f = os.pread(fd, 512, 0).split(b'\n', 1)[0].split()
+    if len(f) != 2 or f[0] != b'CNCPOS1': return None
+    counts = struct.unpack('<4i', os.pread(fd, 16, 512))
+    return int(f[1]), tuple(c / k for c, k in zip(counts, STEPS))
 
 
 def png(data):
@@ -65,6 +78,26 @@ def main():
             time.sleep(0.05)
         rate = f'{len(gaps) / sum(gaps):.2f}/s, longest gap {max(gaps):.1f} s' if gaps else 'n/a'
         print(f'frames {seen}, torn reads {torn}, rate {rate}, last header {header(fd)}'); return
+    if a == ['pos']:
+        p = pos(fd)
+        if not p: sys.exit('no position record yet')
+        print('seq %d  X %.4f  Y %.4f  Z %.4f  A %.4f' % (p[0], *p[1])); return
+    if len(a) == 2 and a[0] == 'watchpos':
+        end = time.time() + float(a[1]); last_seq = None; last_xyz = None; t_last = None; gaps = []; n = 0
+        while time.time() < end:
+            p = pos(fd)
+            if p and p[0] != last_seq:
+                now = time.time()
+                if t_last: gaps.append(now - t_last)
+                if p[1] != last_xyz: print('%.2f  seq %d  X %.4f  Y %.4f  Z %.4f  A %.4f' % (now % 100, p[0], *p[1]))
+                last_seq, last_xyz, t_last = p[0], p[1], now; n += 1
+            time.sleep(0.01)
+        if gaps:
+            gaps.sort()
+            print(f'updates {n}, rate {len(gaps) / sum(gaps):.1f}/s, median gap {gaps[len(gaps) // 2] * 1000:.0f} ms, '
+                  f'95% {gaps[int(len(gaps) * .95)] * 1000:.0f} ms, longest {gaps[-1] * 1000:.0f} ms')
+        else: print('no updates seen')
+        return
     sys.exit(__doc__)
 
 
