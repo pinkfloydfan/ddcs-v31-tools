@@ -9,7 +9,10 @@ Configuration comes from environment variables (set in /etc/cnc-web/config by in
   CNC_WEB_TOOLS     folder holding tools/cncjob.py          default /opt/cnc-web
   CNC_WEB_BRIDGE    SSH target of the bridge                default cnc@cnc-bridge.local
   CNC_WEB_BRIDGE_CMD  test only: a local command used instead of SSH to the bridge
-The page cannot start, jog or stop the machine. Sending only puts a checked NAME.nc on the virtual stick.
+  CNC_WEB_JOG       1 turns on the Jog tab (step jogs and zero-all through the bridge's keyboard). Off by default.
+  CNC_WEB_JOG_DISTS the controller's four jog distances #2020-#2023, default 0.01,0.1,1,10
+The page cannot start a job, stop, reset, home or go to zero. Sending only puts a checked NAME.nc on the virtual stick.
+The Jog tab taps one step key at a time and checks every move against the live position; any mismatch locks it.
 The live panel reads position through the bridge's read-only "watch" command, only while someone is viewing.
 """
 import hashlib, hmac, html, http.server, json, os, pathlib, re, resource, secrets, shlex, shutil
@@ -138,7 +141,110 @@ class Feed:
                     'pos_age': round(now - self.t_seq, 2) if self.t_seq else None, 'error': self.err}
 
 
+    def snapshot(self):
+        with self.lock:
+            m = self.msg or {}
+            return self.seq, m.get('mach'), m.get('work'), (time.monotonic() - self.t_seq) if self.t_seq else None
+
+
 feed = Feed()
+
+
+class Jog:
+    """Step jogging through the bridge keyboard, one verified step at a time."""
+    ENABLED = os.environ.get('CNC_WEB_JOG') == '1'
+    DISTS = tuple(float(v) for v in os.environ.get('CNC_WEB_JOG_DISTS', '0.01,0.1,1,10').split(','))
+    STEPS = (320, 320, 320, 640)       # motor steps per unit, settings #34-#36, #38
+    IDLE = 600                         # seconds without a jog before the session ends
+
+    def __init__(self):
+        self.busy = threading.Lock()
+        self.armed, self.idx, self.locked, self.last, self.note = False, None, None, 0.0, ''
+
+    def state(self):
+        if self.armed and time.time() - self.last > self.IDLE: self.armed, self.note = False, 'session ended after 10 min idle'
+        return {'enabled': self.ENABLED, 'armed': self.armed, 'dist': self.DISTS[self.idx] if self.idx is not None else None,
+                'idx': self.idx, 'dists': self.DISTS, 'locked': self.locked, 'note': self.note, 'busy': self.busy.locked()}
+
+    def lock(self, why):
+        self.armed, self.locked = False, why
+        return why
+
+    def live(self):
+        seq, mach, work, age = feed.snapshot()
+        if not mach or age is None or age > 0.6: raise RuntimeError('no live position from the controller')
+        return seq, mach, work
+
+    def settle(self, seq0, mach0, expect_move, timeout):
+        """Wait until the position has moved (if expected) and then held still for 0.35 s. Returns (mach, work)."""
+        t0 = time.monotonic(); moved = not expect_move; still_since, last = None, None
+        while time.monotonic() - t0 < timeout:
+            seq, mach, work, age = feed.snapshot()
+            if seq != seq0 and mach:
+                if mach != mach0: moved = True
+                if mach == last: still_since = still_since or time.monotonic()
+                else: still_since, last = None, mach
+                if moved and still_since and time.monotonic() - still_since >= 0.35: return mach, work
+            time.sleep(0.03)
+        raise TimeoutError
+
+    def arm(self, idx):
+        if not self.ENABLED: return 'jogging is turned off on this server'
+        if idx not in range(len(self.DISTS)): return 'pick the distance shown on the controller'
+        self.live()
+        self.armed, self.idx, self.locked, self.last, self.note = True, idx, None, time.time(), ''
+
+    def run(self, fn):
+        if not self.ENABLED: return 'jogging is turned off on this server'
+        if not self.busy.acquire(blocking=False): return 'busy with the previous step'
+        try:
+            if not self.state()['armed']: return self.locked or self.note or 'start a jog session first'
+            self.last = time.time()
+            return fn()
+        except RuntimeError as e: return str(e)
+        finally: self.busy.release()
+
+    def step(self, axis, sign):
+        def go():
+            i = 'xyz'.index(axis); k = self.STEPS[i]; d = self.DISTS[self.idx]
+            seq0, m0, _ = self.live()
+            ok, out = bridge(['key', f'{axis}{"+" if sign > 0 else "-"}'], timeout=10)
+            if not ok: return self.lock(f'key not delivered: {out}')
+            want = round(d * k) / k * sign
+            try: m1, _ = self.settle(seq0, m0, want != 0, 2.5 + d * 0.06)
+            except TimeoutError: return self.lock(f'{axis.upper()} did not move as expected within the time allowed. Is the controller in READY and STEP mode?')
+            delta = [b - a for a, b in zip(m0, m1)]
+            bad = [f'{"XYZA"[j]} {delta[j]:+.4f}' for j in range(4) if abs(delta[j] - (want if j == i else 0)) > 0.6 / self.STEPS[j]]
+            if bad: return self.lock(f'expected {axis.upper()} {want:+.4f} mm, measured {", ".join(bad)}. Check the mode is STEP and the distance on screen is {d:g}.')
+        return self.run(go)
+
+    def set_dist(self, idx):
+        def go():
+            if idx not in range(len(self.DISTS)): return 'unknown distance'
+            n = (idx - self.idx) % len(self.DISTS)
+            if n:
+                ok, out = bridge(['key'] + ['step'] * n, timeout=10)
+                if not ok: return self.lock(f'key not delivered: {out}')
+            self.idx = idx; self.note = f'distance {self.DISTS[idx]:g}: the next step checks it'
+        return self.run(go)
+
+    def zero_all(self):
+        def go():
+            seq0, m0, w0 = self.live()
+            ok, out = bridge(['key', 'zero-all'], timeout=10)
+            if not ok: return self.lock(f'key not delivered: {out}')
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 3:
+                seq, m, w, _ = feed.snapshot()
+                if seq != seq0 and w and all(abs(v) < 0.0005 for v in w[:3]):
+                    if m != m0: return self.lock('the machine moved during zeroing; stopped')
+                    self.note = 'work zero set here on all axes'; return None
+                time.sleep(0.05)
+            return self.lock('work position did not read 0.000 after zeroing. Check the screen.')
+        return self.run(go)
+
+
+jog = Jog()
 
 
 def fmt(v): return f'{v:g}'
@@ -157,15 +263,15 @@ nav{display:flex;justify-content:space-between;align-items:center}a{color:#b4530
 .live b{font-family:system-ui,sans-serif}.big{font-size:22px;font-weight:700}#dot{display:inline-block;width:11px;height:11px;border-radius:50%;background:#999;margin-right:6px}
 @media(prefers-color-scheme:dark){body{background:#17191b;color:#e9eaec}.box{background:#1f2225;border-color:#33383d}pre{background:#24282c}}"""
 
-SAFETY = ('<p class="box warn"><b>This page never starts or moves the machine.</b> Copy each job to the '
+SAFETY = ('<p class="box warn"><b>This page never starts a job.</b> Copy each job to the '
           "controller's internal memory and run it from there. Start stays a physical button; keep a hand near the E-stop.</p>")
 
 
 def page(title, body, logged_in=True):
-    nav = ('<form method="post" action="/logout"><button>Log out</button></form>' if logged_in else '')
+    nav = ('<span><a href="/">Jobs</a> · <a href="/jog">Jog</a> <form method="post" action="/logout" style="display:inline"><button>Log out</button></form></span>' if logged_in else '')
     return (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{html.escape(title)}</title><style>{CSS}</style></head><body><main>'
-            f'<nav><h1><a href="/" style="color:inherit;text-decoration:none">CNC jobs</a></h1>{nav}</nav>{body}</main></body></html>')
+            f'<nav><h1><a href="/" style="color:inherit;text-decoration:none">CNC</a></h1>{nav}</nav>{body}</main></body></html>')
 
 
 LIVE = """<div class="box"><h2 style="margin-top:0"><span id="dot"></span>Machine position <small id="lstate" style="font-weight:400">connecting...</small></h2>
@@ -181,9 +287,62 @@ const a=s.pos_age;if(s.mach&&a!=null&&a<0.6){col='#15803d';txt='live'}else if(s.
 else txt=s.header?'helper stopped: '+s.header:(s.error||(a!=null?'no update for '+a.toFixed(0)+' s':'no data'));
 $('dot').style.background=col;$('lstate').textContent=txt;
 for(let i=0;i<4;i++){$('m'+i).textContent=f(s.mach&&s.mach[i]);$('w'+i).textContent=f(s.work&&s.work[i]);$('w'+i).style.opacity=col=='#15803d'?1:.45}
-const pv=document.querySelector('iframe');if(pv&&pv.contentWindow)pv.contentWindow.postMessage({work:col=='#b42318'?null:s.work},'*')}
+dispatchEvent(new CustomEvent('cncstatus',{detail:s}));const pv=document.querySelector('iframe');if(pv&&pv.contentWindow)pv.contentWindow.postMessage({work:col=='#b42318'?null:s.work},'*')}
 catch(e){$('dot').style.background='#b42318';$('lstate').textContent='no connection to this page'}busy=0}
 setInterval(poll,100);poll()})()</script>"""
+
+
+JOG_CSS = """<style>.keys{display:grid;grid-template-columns:repeat(6,64px);gap:6px;margin:10px 0}
+.kc{border:1px solid #9a958c;border-radius:8px;padding:6px 0;text-align:center;font:700 18px ui-monospace,monospace;background:#fff}
+.kc small{display:block;font:12px system-ui,sans-serif;color:#5c6670}.kc.hit{background:#fde68a}.kc.off{opacity:.35}
+.dist button{min-width:70px}.dist button.on{background:#b45309;color:#fff;border-color:#b45309}#jmsg{min-height:1.5em}
+#pad{outline:none}#pad:focus-within{box-shadow:0 0 0 3px #b45309}
+@media(prefers-color-scheme:dark){.kc{background:#24282c;border-color:#55595e}.kc small{color:#9aa5ae}.kc.hit{background:#78350f}}</style>"""
+
+
+def jog_page():
+    if not Jog.ENABLED:
+        return page('Jog', LIVE + '<div class="box"><h2 style="margin-top:0">Jogging is off</h2><p>Turn it on only once hard limits work, soft limits are set, '
+                    'and someone stays at the E-stop: add <code>CNC_WEB_JOG=1</code> to /etc/cnc-web/config on this server and restart cnc-web.</p></div>')
+    d = ''.join(f'<button data-i="{i}">{v:g} mm <small>[{i + 1}]</small></button> ' for i, v in enumerate(Jog.DISTS))
+    arm = ''.join(f'<button data-arm="{i}">{v:g}</button> ' for i, v in enumerate(Jog.DISTS))
+    return page('Jog', JOG_CSS + LIVE + f"""
+<div class="box warn" id="pad" tabindex="0"><h2 style="margin-top:0">Step jog</h2>
+<div id="armbox"><p><b>Before you start, at the machine:</b> the status shows <b>READY</b> (not RESET), the mode is <b>STEP</b>, and you can reach the E-stop.
+This page cannot reset, start, home, go to zero or switch the spindle.</p><p>Which jog distance does the controller show now? {arm}</p></div>
+<div id="jogbox" hidden><p class="dist">Distance: {d}</p>
+<div class="keys">
+<div></div><div class="kc" data-k="w">W<small>Y+ back</small></div><div></div><div></div><div class="kc" data-k="r">R<small>Z up</small></div><div></div>
+<div class="kc" data-k="a">A<small>X−</small></div><div class="kc" data-k="s">S<small>Y− front</small></div><div class="kc" data-k="d">D<small>X+</small></div><div></div><div class="kc" data-k="f">F<small>Z down</small></div><div></div></div>
+<p style="font-size:14px">One key press = one step. Holding a key does not repeat. Keys work while this box is highlighted; click it if not.
+<b>Esc</b> ends the session. To stop a move: <b>E-stop or Reset on the machine.</b></p>
+<button id="jstop">End jog session [Esc]</button></div>
+<p id="jmsg"></p></div>
+<div class="box"><h2 style="margin-top:0">Set work zero</h2><ol>
+<li>Clamp the stock. Fit the tool.</li><li>Jog Z up well clear, then jog X and Y until the tool tip is over the corner the job calls zero (usually front left).</li>
+<li>Put a sheet of paper on the stock at the corner. Jog Z down at 0.1, then 0.01, until the paper just drags under the tool.</li>
+<li>Set zero here: all axes at once. (Per-axis zero comes later, once its key sequence is tested.)</li></ol>
+<p><button id="zall">Set work zero here (X, Y, Z, A)</button> <span id="zmsg"></span></p>
+<p style="font-size:14px">Paper adds about 0.1 mm. After zeroing, jog Z up before moving X or Y.</p></div>
+<script>
+(()=>{{const $=i=>document.getElementById(i);let st=null,pending=0;
+const KEY={{w:['y',1],s:['y',-1],a:['x',-1],d:['x',1],r:['z',1],f:['z',-1]}};
+function show(j){{if(!j)return;st=j;$('armbox').hidden=j.armed;$('jogbox').hidden=!j.armed;
+document.querySelectorAll('[data-i]').forEach(b=>b.classList.toggle('on',+b.dataset.i===j.idx));
+document.querySelectorAll('.kc').forEach(k=>k.classList.toggle('off',!j.armed||j.busy||pending));
+const m=$('jmsg');if(j.locked){{m.className='bad';m.textContent='Locked: '+j.locked+' Start a new session to continue.'}}else{{m.className='';m.textContent=j.note||''}}}}
+async function post(a,b){{pending=1;show(st);try{{const r=await fetch('/jog/'+a,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(b||{{}})}});
+const j=await r.json();show(j);if(j.error&&!j.locked){{$('jmsg').className='bad';$('jmsg').textContent=j.error}}return j}}catch(e){{$('jmsg').className='bad';$('jmsg').textContent='no answer from the page server'}}finally{{pending=0;show(st)}}}}
+addEventListener('cncstatus',e=>{{if(!pending)show(e.detail.jog)}});
+document.querySelectorAll('[data-arm]').forEach(b=>b.onclick=()=>post('arm',{{idx:+b.dataset.arm}}).then(()=>$('pad').focus()));
+document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>post('dist',{{idx:+b.dataset.i}}));
+$('jstop').onclick=()=>post('stop');
+$('zall').onclick=async()=>{{if(!confirm('Set work zero for X, Y, Z and A at the current position?'))return;const j=await post('zero-all');$('zmsg').textContent=j&&!j.error?'done: work reads 0.000':''}};
+$('pad').addEventListener('keydown',e=>{{if(e.ctrlKey||e.metaKey||e.altKey)return;const k=e.key.toLowerCase();
+if(k==='escape'){{post('stop');return}}if(!st||!st.armed)return;
+if(KEY[k]){{e.preventDefault();if(e.repeat||pending||st.busy)return;const c=document.querySelector('[data-k="'+k+'"]');c.classList.add('hit');setTimeout(()=>c.classList.remove('hit'),250);
+post('step',{{axis:KEY[k][0],dir:KEY[k][1]}})}}else if('1234'.includes(k)&&k.length===1&&+k<=st.dists.length){{e.preventDefault();if(!e.repeat&&!pending)post('dist',{{idx:+k-1}})}}}});
+addEventListener('blur',()=>{{}});}})()</script>""")
 
 
 UPLOAD_JS = """<script>
@@ -282,7 +441,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             msg = '' if PWFILE.exists() else '<p class="bad">No password set yet. On the server run: sudo cnc-web-passwd</p>'
             return self.send(200, page('Log in', f'{msg}<form method="post" action="/login" class="box"><p><input type="password" name="pw" autofocus autocomplete="current-password"></p><button>Log in</button></form>', False))
         if path == '/': return self.send(200, home_page())
-        if path == '/status.json': return self.send(200, json.dumps(feed.status()), 'application/json')
+        if path == '/status.json': return self.send(200, json.dumps({**feed.status(), 'jog': jog.state()}), 'application/json')
+        if path == '/jog': return self.send(200, jog_page())
         m = re.fullmatch(r'/job/([0-9a-f]{16}-[0-9.x]+-[-0-9.x]+)(/preview)?', path)
         if m and (JOBS / m[1] / 'meta.json').exists():
             if m[2]:
@@ -313,6 +473,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 k, _, v = part.strip().partition('=')
                 if k == 's': sessions.pop(v, None)
             return self.redirect('/', [('Set-Cookie', 's=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')])
+        if path.path.startswith('/jog/'):
+            try: q = json.loads(self.body(4096) or b'{}')
+            except ValueError: q = {}
+            act = path.path[5:]
+            try:
+                if act == 'arm': err = jog.arm(q.get('idx'))
+                elif act == 'stop': jog.armed, jog.note, err = False, 'session stopped', None
+                elif act == 'step' and q.get('axis') in ('x', 'y', 'z') and q.get('dir') in (1, -1): err = jog.step(q['axis'], q['dir'])
+                elif act == 'dist' and isinstance(q.get('idx'), int): err = jog.set_dist(q['idx'])
+                elif act == 'zero-all': err = jog.zero_all()
+                else: return self.send(404, 'not found', 'text/plain')
+            except RuntimeError as e: err = str(e)
+            st = {**jog.state(), 'error': err}
+            return self.send(200 if not err else 409, json.dumps(st), 'application/json')
         if path.path == '/upload':
             q = {k: v[0] for k, v in urllib.parse.parse_qs(path.query).items()}
             stem = q.get('name', '').rsplit('.', 1)[0]
