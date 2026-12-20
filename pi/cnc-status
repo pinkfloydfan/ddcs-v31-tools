@@ -1,0 +1,139 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Read the controller's screen from the raw status disk.
+
+  cnc-status init            (root) create the status disk in RAM, marked CNCSTAT0
+  cnc-status frame OUT.png   save the newest complete frame
+  cnc-status watch SECONDS   report frame rate, torn reads and gaps
+  cnc-status pos             print the latest position (X Y Z in mm, A in units)
+  cnc-status watchpos SECONDS   report position update rate and gaps, and print each change
+  cnc-status stream          one JSON line per position update (at most 20/s), plus one a second when idle;
+                             for the web page via cnc-gate. Runs until its reader goes away.
+"""
+import json, os, struct, sys, time, zlib
+
+IMG = '/dev/shm/cnc-status.img'
+W, H, OFF = 480, 272, 4096
+SIZE = W * H * 2
+
+
+def header(fd):
+    f = os.pread(fd, 512, 0).split(b'\n', 1)[0].split()
+    if len(f) >= 3 and f[0] == b'CNCSTAT1': return f[1].decode(), int(f[2]), f[3].decode() if len(f) > 3 else ''
+    return None
+
+
+def grab(fd):
+    """Newest complete frame as (seq, controller uptime, bytes), or None if one is being written."""
+    h1 = header(fd)
+    if not h1 or h1[0] != 'R': return None
+    data = os.pread(fd, SIZE, OFF)
+    return (h1[1], h1[2], data) if header(fd) == h1 else None
+
+
+STEPS = (320, 320, 320, 640)   # pulses per unit, settings #34-#36 and #38
+
+
+def pos(fd):
+    """(seq, (x, y, z, a)) from the position record, or None."""
+    sec = os.pread(fd, 1024, 0)
+    f = sec.split(b'\n', 1)[0].split()
+    if len(f) == 3 and f[0] == b'CNCPOS2' and f[1].isdigit():      # posrd: one sector, counters at byte 64
+        counts = struct.unpack_from('<4i', sec, 64)
+        mach = tuple(c / k for c, k in zip(counts, STEPS))
+        if struct.unpack_from('<I', sec, 96)[0] & 1:                 # work offsets present (float32 at byte 80)
+            off = struct.unpack_from('<4f', sec, 80)
+            return int(f[1]), mach, tuple(m - o for m, o in zip(mach, off))
+        return int(f[1]), mach, None
+    elif len(f) == 2 and f[0] == b'CNCPOS1':                        # shell probe: counters in sector 1
+        counts = struct.unpack_from('<4i', sec, 512)
+    else: return None
+    return int(f[1]), tuple(c / k for c, k in zip(counts, STEPS)), None
+
+
+def png(data):
+    rows = bytearray()
+    for y in range(H):
+        rows.append(0)
+        for (p,) in struct.iter_unpack('<H', data[y * W * 2:(y + 1) * W * 2]):
+            r, g, b = p >> 11, (p >> 5) & 63, p & 31
+            rows += bytes(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)))
+    c = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+    return b'\x89PNG\r\n\x1a\n' + c(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 2, 0, 0, 0)) + c(b'IDAT', zlib.compress(bytes(rows), 6)) + c(b'IEND', b'')
+
+
+def stream(fd):
+    last, sent = None, 0.0
+    while True:
+        sec = os.pread(fd, 64, 0)
+        head = sec.split(b'\n', 1)[0].decode('ascii', 'replace').replace('\0', '')[:60]
+        p = pos(fd)
+        now = time.monotonic()
+        if p and p[0] != last or now - sent >= 1:
+            msg = {'seq': p[0], 'mach': [round(v, 4) for v in p[1]],
+                   'work': [round(v, 4) for v in p[2]] if p[2] else None} if p else {'seq': None, 'header': head}
+            if not p and head.startswith('CNCPOS2'): msg['header'] = head      # STOP reason or END
+            sys.stdout.write(json.dumps(msg, separators=(',', ':')) + '\n'); sys.stdout.flush()
+            last, sent = p[0] if p else None, now
+        time.sleep(0.05)
+
+
+def main():
+    a = sys.argv[1:]
+    if a == ['stream']:
+        try: stream(os.open(IMG, os.O_RDONLY))
+        except (BrokenPipeError, KeyboardInterrupt): pass
+        return
+    if a == ['init']:
+        with open(IMG, 'wb') as f: f.write(b'CNCSTAT0\n'.ljust(512, b'\0')); f.truncate(4 * 1024 * 1024)
+        os.chmod(IMG, 0o644); return
+    fd = os.open(IMG, os.O_RDONLY)
+    if len(a) == 2 and a[0] == 'frame':
+        for _ in range(20):
+            g = grab(fd)
+            if g: open(a[1], 'wb').write(png(g[2])); print(f'frame {g[0]} (controller uptime {g[1]})'); return
+            time.sleep(0.1)
+        sys.exit('no complete frame yet: ' + str(header(fd)))
+    if len(a) == 2 and a[0] == 'watch':
+        end = time.time() + float(a[1]); last = None; seen = torn = 0; gaps = []; t_last = None
+        while time.time() < end:
+            h = header(fd)
+            if h and h[0] == 'R' and h[1] != last:
+                g = grab(fd)
+                if g is None: torn += 1
+                else:
+                    now = time.time()
+                    if t_last: gaps.append(now - t_last)
+                    if last is not None and g[0] != last + 1: print(f'skipped {last + 1}..{g[0] - 1}')
+                    last, t_last = g[0], now; seen += 1
+            time.sleep(0.05)
+        rate = f'{len(gaps) / sum(gaps):.2f}/s, longest gap {max(gaps):.1f} s' if gaps else 'n/a'
+        print(f'frames {seen}, torn reads {torn}, rate {rate}, last header {header(fd)}'); return
+    if a == ['pos']:
+        p = pos(fd)
+        if not p: sys.exit('no position record: ' + os.pread(fd, 64, 0).split(b'\n')[0].decode(errors='replace'))
+        print('seq %d  machine X %.4f  Y %.4f  Z %.4f  A %.4f' % (p[0], *p[1]))
+        if p[2]: print('        work    X %.4f  Y %.4f  Z %.4f  A %.4f' % p[2])
+        return
+    if len(a) == 2 and a[0] == 'watchpos':
+        end = time.time() + float(a[1]); last_seq = None; last_xyz = None; t_last = None; gaps = []; n = 0
+        while time.time() < end:
+            p = pos(fd)
+            if p and p[0] != last_seq:
+                now = time.time()
+                if t_last: gaps.append(now - t_last)
+                if p[1:] != last_xyz:
+                    w = ('  work %.3f %.3f %.3f %.3f' % p[2]) if p[2] else ''
+                    print('%.2f  seq %d  X %.4f  Y %.4f  Z %.4f  A %.4f%s' % (now % 100, p[0], *p[1], w))
+                last_seq, last_xyz, t_last = p[0], p[1:], now; n += 1
+            time.sleep(0.01)
+        if gaps:
+            gaps.sort()
+            print(f'updates {n}, rate {len(gaps) / sum(gaps):.1f}/s, median gap {gaps[len(gaps) // 2] * 1000:.0f} ms, '
+                  f'95% {gaps[int(len(gaps) * .95)] * 1000:.0f} ms, longest {gaps[-1] * 1000:.0f} ms')
+        else: print('no updates seen')
+        return
+    sys.exit(__doc__)
+
+
+if __name__ == '__main__': main()

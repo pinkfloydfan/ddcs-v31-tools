@@ -1,8 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Lives at /mnt/nand1-1/rc.sh. Started in the background by the patched motion.out.
-# Does nothing unless a USB stick holding ddcs/run.sh is present, so "no stick" = stock behaviour.
+# 1. Starts the status agent (/mnt/nand1-1/cnc-agent.sh) if it is installed. It only does something when the
+#    Pi bridge's status disk is present.
+# 2. Runs ddcs/run.sh from a USB stick if one appears within about a minute (bench probes); otherwise nothing.
 exec </dev/null >/dev/null 2>&1
+[ -f /mnt/nand1-1/cnc-agent.sh ] && sh /mnt/nand1-1/cnc-agent.sh &
 i=0
 while [ $i -lt 60 ]; do
   for d in /udisk-sda1 /udisk-sda; do

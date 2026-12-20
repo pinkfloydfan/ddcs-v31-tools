@@ -1,0 +1,15 @@
+[Unit]
+Description=Present the CNC job image as a USB stick
+RequiresMountsFor=/var/lib/cnc-stick
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=CNC_STATUS_IMG=/dev/shm/cnc-status.img
+Environment=CNC_KEYS=1
+ExecStartPre=/usr/local/sbin/cnc-status init
+ExecStart=/usr/local/sbin/cnc-stick start
+ExecStop=/usr/local/sbin/cnc-stick stop
+
+[Install]
+WantedBy=multi-user.target

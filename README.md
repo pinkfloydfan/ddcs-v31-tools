@@ -6,7 +6,7 @@ checker that runs on your PC:
 | | What it does | Status |
 |---|---|---|
 | **1. Survey** | Gets the controller to describe itself and back itself up to a USB stick | Working |
-| **2. Bridge** | Would send jobs and status over Wi-Fi, using a Raspberry Pi that poses as a USB stick | **Not built** |
+| **2. Bridge** | A Raspberry Pi poses as a USB stick, a status disk and a keyboard: send jobs, see live position, step-jog | Working on one unit |
 | **Job checker** | Checks G-code and previews it in 3D on your PC; never talks to the machine | Working |
 
 > ⚠️ **CNC machines can injure you, and patching can brick the controller.** Patch with the motors and spindle
@@ -36,14 +36,59 @@ To undo the patch, boot with the `restore` files on the stick. `rc.sh` stays on 
 
 Tested on one unit. Other units and firmware versions may differ.
 
-## Part 2: Bridge (not built)
+## Part 2: Bridge
 The survey showed that the controller has no TCP/IP support, so it can't join a network
-([details](analysis/networking-verdict.md)). The idea is for a Pi to pose as a USB stick and pass files both ways:
+([details](analysis/networking-verdict.md)). Instead a Pi Zero 2 W poses as a USB stick:
 
-    phone/laptop <-> Wi-Fi <-> Pi <-> files on the "stick" <-> script on the controller
+    browser <-> VPN <-> web page (any Ubuntu 24.04 box) <-> SSH <-> Pi <-> one USB cable <-> controller
 
-Sending jobs shouldn't need the patch. Getting status back would, and is unproven. Start would stay a physical
-button and the E-stop would stay hard-wired. See the [proposed design](docs/architecture.html).
+Over that one cable the Pi is three devices: a read-only **job stick**, a raw **status disk** the controller writes
+its position into, and a **keyboard** that can only tap jog, jog-distance, mode and zero-all keys.
+
+**Working (one unit, 20 Dec 2026):** `tools/send-job` checks a job, then puts it on the Pi's virtual stick. The
+stick disconnects for about 4 seconds while it changes, so never send while a job runs. Copy jobs to the
+controller's internal memory and run them from there. Sending jobs doesn't need the patch.
+
+```bash
+tools/send-job part.nc --stock 100,80,12     # checker options follow the file name
+tools/send-job --list
+```
+
+Setting up the Pi (Raspberry Pi OS Lite 64-bit): copy `pi/` to it and run `sudo sh setup.sh`, then reboot. It
+switches the Pi's USB port to device mode, creates a 1 GB read-only stick image, and lets the login user run
+`cnc-put` as root without a password. Power the Pi from its own supply, and block the 5 V line in the cable to
+the controller (tape over that contact on the USB-A plug), or the two supplies are joined.
+
+**Web page** (`web/`): upload, check, 3D preview, send, and a list of what is on the stick. Install on any
+Ubuntu 24.04 / Debian 13 machine that can reach the bridge:
+
+```bash
+sudo sh web/install.sh 100.x.y.z:8080        # listen address: ideally a Tailscale/VPN address only
+sudo cnc-web-passwd                           # set the page password (10+ characters)
+```
+
+The installer prints an SSH key line; append it to `~/.ssh/authorized_keys` of the bridge's login user, and put the
+bridge's host key in `/var/lib/cnc-web/.ssh/known_hosts`. That key can only run `list`, `put`, `watch` and `key`
+(allow-listed keys only) through `pi/cnc-gate`.
+
+**Live position** (needs the patch): `controller/posrd/` is a tiny C helper that reads the step counters and work
+offsets out of `motion.out`'s memory, 10 times a second, and writes them to the status disk. Build it with
+`arm-linux-gnueabi-gcc` (see its Makefile), run `tools/build_rc_patch.py`, and install
+`controller/build/stage4-status-agent/` with a physical stick (see `docs/bench-notes.md`). The page then shows work
+and machine position and draws the tool on each job's preview. The memory addresses are for firmware
+2020-01-08-112 only; the helper checks a marker on every read and stops if it doesn't match.
+
+**Jog tab** (off unless `CNC_WEB_JOG=1` in `/etc/cnc-web/config`): W/S, A/D, R/F jog Y, X, Z in the controller's
+STEP mode, 1-4 pick the jog distance, holding repeats steps, plus a work-zero workflow. Every step is checked against
+the live position and any mismatch locks the tab. The page cannot reset, start, home, go to zero, probe or run the
+spindle, and the controller ignores keys until Reset is pressed on its panel. Turn it on only once your limit
+switches work, and stay at the E-stop.
+
+**Clearer English screen text:** `tools/build_eng.py` rewrites the controller's `eng` text file from your own backup
+(install and restore sets in `controller/build/`).
+
+**Planned:** soft runs (box trace and air cut). Start stays a physical button and the E-stop stays hard-wired. See
+the [architecture](docs/architecture.html).
 
 ## Job checker
 ```bash
@@ -59,8 +104,10 @@ It does **not** check clamps, tool length or diameter, holder collisions or a wr
   control, and don't install the patch on a machine where others can reach the USB port.
 - **Stock firmware is open too.** At boot it copies `install/*` from any stick over its own files, so
   restoring the original `motion.out` removes our hook but does not make the USB port safe.
-- **If a networked device acts as the stick** (the planned Pi), anyone who can write to `ddcs/` or
-  `install/` on it controls the machine. Its upload page must never be able to write there.
+- **If a networked device acts as the stick** (the Pi), anyone who can write to `ddcs/` or `install/` on it
+  controls the machine. `cnc-put` only writes `NAME.nc` files to the stick's root folder, but the Pi's login
+  is effectively root, and with the keyboard it can also press jog keys. Use SSH keys only (no password
+  logins) and make the Pi reachable only over a VPN.
 - **Keep dumps private.** `recon.sh` leaves out the usual credential files in `/etc`, but the dump still
   holds vendor firmware and your settings. Dumps made before this change also contain `/etc/shadow`.
 

@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check a job, then put it on the Pi's virtual USB stick.
+
+  tools/send-job part.nc --stock 100,80,12 [--origin X,Y] [--overcut N] [--html FILE]
+  tools/send-job --list
+
+Everything after the file name goes to cncjob.py. A job with errors is not sent.
+Set CNC_PI to use a Pi other than cnc@cnc-bridge.local.
+"""
+import hashlib, os, pathlib, subprocess, sys, tempfile
+
+PI = os.environ.get('CNC_PI', 'cnc@cnc-bridge.local')
+SSH = ['ssh', '-o', 'ConnectTimeout=10', PI, 'sudo', '-n', '/usr/local/sbin/cnc-put']
+
+
+def main():
+    a = sys.argv[1:]
+    if a == ['--list']: return subprocess.run(SSH + ['--list']).returncode
+    if not a or a[0].startswith('-'): sys.exit(__doc__)
+    src = pathlib.Path(a[0])
+    name = src.stem + '.nc'
+    if not all(c.isascii() and (c.isalnum() or c in '_-') for c in src.stem) or not 0 < len(src.stem) <= 28:
+        sys.exit('Rename the file: use only letters, digits, _ and - (up to 28), with no spaces.')
+    data = src.read_bytes()
+    with tempfile.TemporaryDirectory() as t:     # check exactly the bytes that get sent
+        snap = pathlib.Path(t) / name
+        snap.write_bytes(data)
+        checker = pathlib.Path(__file__).resolve().with_name('cncjob.py')
+        if subprocess.run([sys.executable, str(checker), str(snap), *a[1:]]).returncode:
+            sys.exit('\nNOT SENT: the checker did not pass this job.')
+    print('\nThe stick will disconnect for a few seconds. Never do this while a job is running.')
+    try: ok = input('Is the machine stopped and idle? Type "idle" to send: ').strip().lower() == 'idle'
+    except EOFError: ok = False
+    if not ok: sys.exit('NOT SENT.')
+    if subprocess.run(SSH + [name, hashlib.sha256(data).hexdigest()], input=data).returncode:
+        sys.exit('FAILED: see the message above. Run "send-job --list" to see what is on the stick.')
+    print('Sent. On the controller, copy it to internal memory and run it from there.')
+
+
+if __name__ == '__main__': sys.exit(main())

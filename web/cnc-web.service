@@ -1,0 +1,27 @@
+[Unit]
+Description=CNC job page (upload, check, send to the Pi bridge)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=cnc-web
+Group=cnc-web
+EnvironmentFile=/etc/cnc-web/config
+ExecStart=/usr/bin/python3 -I /opt/cnc-web/web/cnc_web.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/cnc-web
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryMax=3G
+
+[Install]
+WantedBy=multi-user.target

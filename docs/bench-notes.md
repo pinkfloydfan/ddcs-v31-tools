@@ -49,6 +49,42 @@ checksum check) and is fully reversible — the original `motion.out` is kept an
    then delete `install/` from the stick. One stick is enough: if the controller fails to start, bring the stick to the PC,
    replace its `install/` with the one from `restore`, and boot with it again. Do not reformat a stick that passed stage 1.
 3. `restore`: puts the original `motion.out` back. Never cut power during an install.
+4. `stage4-status-agent` (20 Dec 2026): installs `rc.sh` v2, `cnc-agent.sh` and `cnc-posrd` (no `motion.out`). Use a
+   physical stick with **only** this `install/` folder, and unplug the Pi/hub first so the stick is the only disk.
+   After the controller starts, delete `install/` from the stick (the installer re-copies it at every boot). With the
+   Pi connected again, `cnc-status pos` on the Pi shows live position about 30 s after boot.
+   `agent-off` turns the agent off again (rc.sh stays; `restore` also stops it, since nothing starts rc.sh then).
+   While the agent is installed, don't run probes with `cnc-probe ... --status`: both would write the status disk.
 
 Never press the storage-format item: the firmware contains a handler that erases nand1-2 (saved jobs).
 Never run a job with a `ddcs/` stick inserted.
+
+## Keyboard through a USB hub: fails for low-speed keyboards (20 Dec 2026)
+A wired HP keyboard works plugged straight into the controller but not through a hub (Terminus FE1.1s,
+1a40:0101). The controller's log: `new low speed USB device ... device descriptor read/64, error -62`, then
+`unable to enumerate USB device on port 2`. Full-speed devices (the Pi stick) work through the same hub. The
+W55FA93's USB 1.1 host appears unable to reach low-speed devices through a hub. Most basic keyboards are low
+speed. Use a full-speed keyboard (check on a PC: `lsusb -t` shows 12M, not 1.5M) or try a different hub.
+Diagnostic: `controller/probe-input/run.sh`.
+
+## Never open /dev/motion from our code (20 Dec 2026)
+`motiondev.ko` is a thin bus driver: `motion_ioctl` drives an external motion chip through GPIO
+(`ADDROUT`, `DATAOUT`, `RD_DATA`, `WR_DATA`) with no locking seen. A second user of `/dev/motion` could interleave
+with `motion.out`'s bus transfers and corrupt its commands. It holds no position data and has no mmap. Read
+status from the screen (`/dev/fb0`) or from `motion.out`'s memory through `/proc/PID/pagemap` + `/dev/mem`,
+which never touch the bus.
+
+## Clearer English screen text (`eng`, 20 Dec 2026)
+The English UI text is the plain-text file `eng` in nand1-1. `tools/build_eng.py` reads the backup copy (checks its
+sha256 against the backup manifest), rewrites only quoted label/option text (menus, status words, homing and probe
+prompts, parameter names), checks lengths and that every other byte is unchanged, and writes
+`controller/build/eng-english/install/eng` and `controller/build/eng-restore/install/eng` (the original, byte for byte).
+`build_rc_patch.py` wipes `controller/build`, so run `build_eng.py` after it. The 2nd menu now reads
+`X-:go 0 Y-:set 0 Z-:home`: "go 0" moves to work zero, "set 0" only zeroes the display, "home" moves to the switches.
+
+- **Install**: a stick with **only** `install/eng` from `eng-english`. Unplug the Pi and hub first. Power on with the
+  stick in, wait for the main screen, then delete `install/` from the stick (it is re-copied at every boot).
+- **Verify**: press 2nd and check the menu line above. Parameter pages should show e.g. "Enable limit switch X--".
+- **Restore**: same procedure with `install/eng` from `eng-restore`.
+- **Unknown**: whether the controller reads `eng` at every boot or only when the language changes. If the old text still
+  shows after a reboot, set #1 (language) to 1, then back to 0 (Eng), and reboot.

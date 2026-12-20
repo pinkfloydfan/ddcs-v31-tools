@@ -1,0 +1,66 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs on the Pi as root. Presents IMG to the USB host as a USB stick, read-only unless RO=0.
+# Usage: cnc-stick start|stop
+IMG=${CNC_STICK_IMG:-/var/lib/cnc-stick/stick.img}
+RO=${CNC_STICK_RO:-1}   # cnc-probe sets 0 for a bench session
+STATUS=${CNC_STATUS_IMG:-}   # optional second disk: raw, writable, for status frames
+KEYS=${CNC_KEYS:-0}          # 1: also present a USB keyboard (/dev/hidg0), driven only by cnc-key
+G=/sys/kernel/config/usb_gadget/cncstick
+
+stop() {
+  [ -d "$G" ] || return 0
+  echo "" > "$G/UDC" 2>/dev/null
+  rm -f "$G/configs/c.1/mass_storage.0" "$G/configs/c.1/hid.usb0"
+  [ -d "$G/functions/hid.usb0" ] && rmdir "$G/functions/hid.usb0"
+  [ -d "$G/functions/mass_storage.0/lun.1" ] && rmdir "$G/functions/mass_storage.0/lun.1"
+  rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1" \
+        "$G/functions/mass_storage.0" "$G/strings/0x409" "$G"
+}
+
+start() {
+  set -e
+  [ -f "$IMG" ] || { echo "missing $IMG" >&2; exit 1; }
+  modprobe dwc2
+  modprobe libcomposite
+  i=0
+  while [ -z "$(ls /sys/class/udc 2>/dev/null)" ]; do
+    i=$((i+1)); [ $i -le 20 ] || { echo "no USB device controller" >&2; exit 1; }
+    sleep 0.5
+  done
+  stop
+  mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/mass_storage.0"
+  echo 0x1d6b > "$G/idVendor"
+  echo 0x0104 > "$G/idProduct"
+  echo "cnc-bridge-0001" > "$G/strings/0x409/serialnumber"
+  echo "CNC bridge"      > "$G/strings/0x409/manufacturer"
+  echo "Virtual stick"   > "$G/strings/0x409/product"
+  echo "mass storage"    > "$G/configs/c.1/strings/0x409/configuration"
+  echo 0xc0 > "$G/configs/c.1/bmAttributes"   # self-powered
+  L="$G/functions/mass_storage.0/lun.0"
+  echo 1 > "$L/removable"
+  echo $RO > "$L/ro"
+  echo "CNC     Virtual stick   0001" > "$L/inquiry_string"
+  echo "$IMG" > "$L/file"
+  if [ -n "$STATUS" ]; then
+    L1="$G/functions/mass_storage.0/lun.1"; mkdir -p "$L1"
+    echo 0 > "$L1/removable"; echo 0 > "$L1/ro"
+    echo "CNC     Status disk     0001" > "$L1/inquiry_string"
+    echo "$STATUS" > "$L1/file"
+  fi
+  ln -s "$G/functions/mass_storage.0" "$G/configs/c.1/"
+  if [ "$KEYS" = 1 ]; then
+    K="$G/functions/hid.usb0"; mkdir -p "$K"
+    echo 1 > "$K/protocol"; echo 1 > "$K/subclass"; echo 8 > "$K/report_length"
+    # standard boot keyboard report descriptor: modifiers, reserved byte, 6 key codes, 5 LED outputs
+    printf '\005\001\011\006\241\001\005\007\031\340\051\347\025\000\045\001\165\001\225\010\201\002\225\001\165\010\201\003\225\005\165\001\005\010\031\001\051\005\221\002\225\001\165\003\221\003\225\006\165\010\025\000\045\145\005\007\031\000\051\145\201\000\300' > "$K/report_desc"   # octal escapes: dash's printf has no \x
+    ln -s "$K" "$G/configs/c.1/"
+  fi
+  ls /sys/class/udc | head -1 > "$G/UDC"
+}
+
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  *) echo "usage: $0 start|stop" >&2; exit 2 ;;
+esac
