@@ -1,7 +1,11 @@
 {
-  "_note": "Values from backup/2026-12-18-nand1-1 (setting). Travel = the controller's soft-limit numbers and is NOT verified by measurement.",
-  "travel": [400, 400, 120],
-  "travel_verified": false,
+  "_note": "Travel measured 20-21 Dec 2026 by stepping each axis from home to its far-end sensor (E-stop chain): X trips at +395.34, Y at -617.21, Z at -144.68 machine mm, home = 0 at the X-, Y+, Z+ sensors. Travel here is the usable span inside the soft limits (X 1..393, Y -615..-1, Z -142.7..-1).",
+  "travel": [
+    392,
+    614,
+    141
+  ],
+  "travel_verified": true,
   "max_feed": 4000,
   "rapid": 4000,
   "max_spindle": 14000,
