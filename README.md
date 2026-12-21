@@ -6,7 +6,7 @@ checker that runs on your PC:
 | | What it does | Status |
 |---|---|---|
 | **1. Survey** | Gets the controller to describe itself and back itself up to a USB stick | Working |
-| **2. Bridge** | A Raspberry Pi poses as a USB stick, a status disk and a keyboard: send jobs, see live position, step-jog | Working on one unit |
+| **2. Bridge** | A Raspberry Pi poses as a USB stick, a status disk and a keyboard: send jobs, see live position, step-jog | Working on one unit; see [handoff](docs/handoff.md) |
 | **Job checker** | Checks G-code and previews it in 3D on your PC; never talks to the machine | Working |
 
 > ⚠️ **CNC machines can injure you, and patching can brick the controller.** Patch with the motors and spindle

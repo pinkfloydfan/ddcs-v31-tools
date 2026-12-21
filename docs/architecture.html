@@ -247,13 +247,14 @@ checked job and sends them alongside it. They use the same work zero, so you set
 <p>
 The first plan mirrored the screen (<code>/dev/fb0</code>, 480&nbsp;&times;&nbsp;272 RGB565). It works, but a frame
 takes about 0.4&nbsp;s to write, so it peaks near 0.5 frames a second. Instead, <code>motion.out</code> keeps the
-four axes' step counters in its heap at a fixed address, next to a fixed marker, and the G54 work offsets as floats
+four axes' step counters in its heap at a fixed address, after four per-axis sensor-state words, and the G54 work offsets as floats
 nearby. Reading those gives exact machine and work position at 10&nbsp;Hz for about 0.5&nbsp;% CPU.
 </p>
 <ol class="flow">
   <li><b>Helper on the controller</b> <span>&mdash; <code>cnc-posrd</code>, a 4&nbsp;KB C program with no C library,
   finds the physical page through <code>/proc/PID/pagemap</code> and reads 32 bytes from <code>/dev/mem</code>. It checks
-  the marker on every read and stops on any mismatch rather than report garbage. It never touches
+  that the four sensor-state words have their expected form on every read (0x200 plus flag bits) and stops on
+  anything else, keeping the last words and counters as evidence, so it never reports garbage. It never touches
   <code>/dev/motion</code> or the hardware registers.</span></li>
   <li><b>Started from flash</b> <span>&mdash; <code>rc.sh</code> starts <code>cnc-agent.sh</code>, which waits for
   <code>motion.out</code>, finds the status disk by its marker and runs the helper, restarting it after a job send
@@ -319,14 +320,14 @@ The <code>send-job</code> command on a PC keeps working as a fallback.
 <table>
   <thead><tr><th>Piece</th><th>Status</th><th>Notes</th></tr></thead>
   <tbody>
-    <tr><td>Job checker + 3D preview</td><td><span class="pill p-ok">Working</span></td><td>Fails closed. Machine travel in <code>machine.json</code> is not yet measured.</td></tr>
+    <tr><td>Job checker + 3D preview</td><td><span class="pill p-ok">Working</span></td><td>Fails closed. Machine travel in <code>machine.json</code> was measured 21 Dec; was not yet measured.</td></tr>
     <tr><td>Root on the controller</td><td><span class="pill p-ok">Working</span></td><td>23-byte patch runs <code>rc.sh</code> as root each boot.</td></tr>
     <tr><td>Recovery to stock firmware</td><td><span class="pill p-ok">Proven</span></td><td>Boot-time USB installer restores the original <code>motion.out</code>.</td></tr>
     <tr><td>Pi Zero as a USB stick</td><td><span class="pill p-ok">Proven</span></td><td>20 Dec: the controller lists and opens files from it. Pi on its own supply, 5&nbsp;V blocked in the cable.</td></tr>
     <tr><td>Sending a job while connected</td><td><span class="pill p-ok">Proven once</span></td><td>20 Dec: <code>send-job</code> swapped the image; the controller saw the new file after reconnecting. Needs more runs.</td></tr>
     <tr><td>Web page on homepi</td><td><span class="pill p-ok">Working</span></td><td>Upload, check, preview, send; Tailscale only.</td></tr>
     <tr><td>Live position (machine + work)</td><td><span class="pill p-ok">Working</span></td><td>10&nbsp;Hz from <code>motion.out</code>'s memory; survives job sends; work offsets confirmed against panel zeroing.</td></tr>
-    <tr><td>Step jog and zero-all from the page</td><td><span class="pill p-ok">Bench</span></td><td>Motors disconnected: 0.01&nbsp;mm taps measured exactly, reversible to the step. Not yet used with motors.</td></tr>
+    <tr><td>Step jog and zero-all from the page</td><td><span class="pill p-ok">Working</span></td><td>Motors connected 20-21 Dec: used for the whole travel sweep. Earlier, motors disconnected: 0.01&nbsp;mm taps measured exactly, reversible to the step. Not yet used with motors.</td></tr>
     <tr><td>Clearer English screen text</td><td><span class="pill p-no">Built, not installed</span></td><td><code>tools/build_eng.py</code> rewrites the controller's <code>eng</code> file from your own backup.</td></tr>
     <tr><td>Soft runs (BOX, AIR)</td><td><span class="pill p-no">To build</span></td><td>Generator + re-check. Prove on the bench with motors connected but the spindle disconnected.</td></tr>
     <tr><td>Second (status) disk seen by the controller</td><td><span class="pill p-ok">Proven</span></td><td>Job stick stays <code>/udisk-sda1</code>; status disk is <code>sdb</code>.</td></tr>
@@ -334,6 +335,30 @@ The <code>send-job</code> command on a PC keeps working as a fallback.
     <tr><td>Continuous (held) jog</td><td><span class="pill p-no">Not planned</span></td><td>A lost key-up, or a hung Pi, would leave an axis running. Hold-to-repeat steps instead.</td></tr>
   </tbody>
 </table>
+
+<h2>Machine facts (measured)</h2>
+<table>
+  <thead><tr><th>Axis</th><th>Home sensor</th><th>Far-end sensor (E-stop chain)</th><th>Travel</th><th>Soft limits</th></tr></thead>
+  <tbody>
+    <tr><td>X</td><td>X&minus; end = 0</td><td>+395.34</td><td>&asymp; 395&nbsp;mm</td><td>1 &hellip; 393</td></tr>
+    <tr><td>Y</td><td>Y+ end = 0</td><td>&minus;617.21</td><td>&asymp; 617&nbsp;mm</td><td>&minus;615 &hellip; &minus;1</td></tr>
+    <tr><td>Z</td><td>top = 0</td><td>&minus;144.68</td><td>&asymp; 145&nbsp;mm</td><td>&minus;142.7 &hellip; &minus;1</td></tr>
+  </tbody>
+</table>
+<p>Six inductive proximity sensors ride the axes, with steel plates at the ends. Homing parks 2&nbsp;mm off each home sensor.
+Each axis has three layers of protection: the soft limit, then the far sensor (hardware E-stop), then the hard stop.
+Steppers are open-loop, so position is only true after homing.</p>
+
+<h2>Next: settings page</h2>
+<p>
+Reading: the agent copies the controller's <code>setting</code> file (170&nbsp;KB) to the status disk at boot and on
+change. homepi decodes it into a searchable table with English names, flags differences from the backup, and keeps
+a dated history. Writing (chosen: over the network): the page builds a new <code>setting</code> with only the edited
+records, checked against each parameter's range. The bridge accepts exactly one file, <code>install/setting</code>,
+re-checks it and stages it on the virtual stick for the next power cycle, then removes it. Limits, E-stop and homing
+parameters stay read-only on the page and change only by physical stick. Remaining risk, accepted: a faulty or
+compromised homepi could stage bad settings (not code) for the next boot.
+</p>
 
 <h2>Design rules the build must keep</h2>
 <div class="cards">
@@ -346,7 +371,7 @@ The <code>send-job</code> command on a PC keeps working as a fallback.
 </div>
 
 <footer>
-Jingyan 4060 · DDCS V3.1 (JYS4), firmware 2020-01-08-112 · architecture v3, 20 Dec 2026.
+Jingyan 4060 · DDCS V3.1 (JYS4), firmware 2020-01-08-112 · architecture v3.1, 21 Dec 2026.
 Findings in <code>analysis/</code>; bridge in <code>pi/</code>; controller helper in <code>controller/</code>; page in <code>web/</code>. Soft runs are still design intent.
 </footer>
 </div>

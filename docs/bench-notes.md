@@ -4,10 +4,12 @@ Detailed notes from one Jingyan 4060 / DDCS V3.1, moved out of the README. The s
 from that machine; check your own. Where the handover differs, this file is newer.
 
 ## Fix before the machine moves again (from the decoded settings)
-1. Hard limits are off on every axis (#400-#407 = Disable). Homing uses X--, Y++ and Z++ switches,
-   so those inputs should exist; the opposite ends may have no switch. Confirm on the I/O page.
-2. Soft limits are off (#374). Stored box: X -2..400, Y -400..2, Z -120..2. Measure real travel first:
-   the handover says 400 x 600. Soft limits only mean anything after homing.
+1. ~~Hard limits off~~ Answered 20-21 Dec: the machine has **six inductive proximity sensors riding the axes**,
+   with steel plates at the ends. The home ends (X-, Y+, Z+) feed the home inputs; the **far ends (X+, Y-, Z-)
+   are wired into the E-stop chain** and stop everything in hardware. #400-#407 stay Disable. A far-end trip
+   can't be jogged off: power off, move the axis back by hand, power on, Reset, home.
+2. Soft limits (#374) are still off in the controller. **Measured travel and the values to enter** are in
+   "Machine travel and soft limits" below. Soft limits only mean anything after homing.
 3. Feed override does not slow G0 rapids (#2037 = No); rapids are 4000 mm/min.
 4. Max spindle is 14000 (#98) but the spindle is described as 24000 rpm. If full output drives the VFD to
    24000, S14000 really means 24000. Compare a commanded speed with the VFD display.
@@ -88,3 +90,36 @@ prompts, parameter names), checks lengths and that every other byte is unchanged
 - **Restore**: same procedure with `install/eng` from `eng-restore`.
 - **Unknown**: whether the controller reads `eng` at every boot or only when the language changes. If the old text still
   shows after a reboot, set #1 (language) to 1, then back to 0 (Eng), and reboot.
+
+## Machine travel and soft limits (measured 20-21 Dec 2026)
+Each axis was stepped out from home with `pi/cnc-sweep` (verified steps through the bridge keyboard), then
+crept to its far-end sensor. The trip position came from the position helper.
+
+| Axis | Home (sensor = 0) | Parks after homing | Far-end trip | Soft limits to set |
+|---|---|---|---|---|
+| X | X- end | +2 | +395.34 | #375 = 1, #379 = 393 |
+| Y | Y+ end | -2 | -617.21 | #376 = -615, #380 = -1 |
+| Z | top | -2 | -144.68 | #377 = -142.7, #381 = -1 |
+
+Then #374 = Enable. The inner limits sit between the home sensor and the park position on purpose: with
+"alarm in idle" (#2038) on, a limit past the park position would alarm after every home. `machine.json`
+holds the span inside these limits. Still to test once entered: homing with limits on, and a jog stopping at
+X 393 without reaching the sensor. Z travel is unusually long for a 6040: at the bottom sensor the bare
+collet nut is about 12 mm above the bed at X 2, Y -2, so a bit needs more stick-out than that to reach it.
+
+Lessons from the sweep:
+- **STEP mode only.** After a reboot the controller comes up in CONT (a tap then moved 0.33-0.38 mm). It
+  also ignores keys in RESET and in MPG (handwheel) mode. The sweep checks the first tap and refuses anything
+  that isn't a whole jog distance.
+- **Check what is under the spindle before any long Z move.** Homing moves X/Y to the home corner.
+- **Homing Z from on top of its sensor did not reset Z's count** (it stayed at +21.6 for several homings);
+  homing from below the sensor did. If Z doesn't read -2.000 with its sensor clear after homing, jog down
+  30 mm and home Z alone.
+
+## Status words before the step counters (20 Dec 2026)
+The four int32 words before the counters (VA 0x001b9c9c) are per-axis sensor states, not a fixed marker:
+512 (0x200) clear, 529 (0x211) on the plus-end sensor, 545 (0x221) on the minus-end sensor, and 768 (0x300)
+at a far-end trip. The helper accepts 0x200..0x23f (which still rejects the wrong memory). On anything else,
+an E-stop trip for example, it stops and writes the words plus the counters it read into the stop sector.
+`cnc-status pos` and the page show that position, so a trip is never lost. The agent then waits for the
+next boot.
