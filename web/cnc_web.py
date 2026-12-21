@@ -136,7 +136,8 @@ class Feed:
             if not self.thread:
                 self.thread = threading.Thread(target=self.run, daemon=True); self.thread.start()
             m = self.msg or {}
-            return {'mach': m.get('mach'), 'work': m.get('work'), 'header': m.get('header'), 'busy': m.get('busy'),
+            return {'mach': m.get('mach'), 'work': m.get('work'), 'header': m.get('header'), 'status': m.get('status'),
+                    'stopped_at': m.get('stopped_at'), 'stopped_status': m.get('stopped_status'),
                     'line_age': round(now - self.t_line, 2) if self.t_line else None,
                     'pos_age': round(now - self.t_seq, 2) if self.t_seq else None, 'error': self.err}
 
@@ -146,11 +147,6 @@ class Feed:
             m = self.msg or {}
             return self.seq, m.get('mach'), m.get('work'), (time.monotonic() - self.t_seq) if self.t_seq else None
 
-    def busy(self):
-        """True if any axis reports itself moving or homing; None if the helper does not send status words."""
-        with self.lock:
-            b = (self.msg or {}).get('busy')
-            return any(b) if b is not None else None
 
 
 feed = Feed()
@@ -179,7 +175,6 @@ class Jog:
     def live(self):
         seq, mach, work, age = feed.snapshot()
         if not mach or age is None or age > 0.6: raise RuntimeError('no live position from the controller')
-        if feed.busy(): raise RuntimeError('an axis is moving or homing; wait until it stops')
         return seq, mach, work
 
     def settle(self, seq0, mach0, expect_move, timeout):
@@ -191,7 +186,7 @@ class Jog:
                 if mach != mach0: moved = True
                 if mach == last: still_since = still_since or time.monotonic()
                 else: still_since, last = None, mach
-                if moved and still_since and time.monotonic() - still_since >= 0.35 and not feed.busy(): return mach, work
+                if moved and still_since and time.monotonic() - still_since >= 0.35: return mach, work
             time.sleep(0.03)
         raise TimeoutError
 
@@ -285,16 +280,17 @@ LIVE = """<div class="box"><h2 style="margin-top:0"><span id="dot"></span>Machin
 <div class="live"><b></b><b>X</b><b>Y</b><b>Z</b><b>A</b>
 <b>Work</b><span class="big" id="w0">-</span><span class="big" id="w1">-</span><span class="big" id="w2">-</span><span class="big" id="w3">-</span>
 <b>Machine</b><span id="m0">-</span><span id="m1">-</span><span id="m2">-</span><span id="m3">-</span>
-<b>State</b><span id="b0"></span><span id="b1"></span><span id="b2"></span><span id="b3"></span></div>
+<b>Sensor</b><span id="b0"></span><span id="b1"></span><span id="b2"></span><span id="b3"></span></div>
 <p style="margin:8px 0 0;font-size:14px">Read from the controller about 10 times a second. Display only: it does not move the machine. Machine position is only meaningful after homing.</p></div>
 <script>
 (()=>{let busy=0;const $=i=>document.getElementById(i),f=v=>v==null?'-':v.toFixed(3);
 async function poll(){if(busy||document.hidden)return;busy=1;try{const r=await fetch('/status.json',{cache:'no-store'});
 const s=r.ok?await r.json():{error:r.status==401?'logged out':'page error '+r.status};let col='#b42318',txt;
 const a=s.pos_age;if(s.mach&&a!=null&&a<0.6){col='#15803d';txt='live'}else if(s.mach&&a!=null&&a<3){col='#b45309';txt='delayed '+a.toFixed(1)+' s'}
+else if(s.stopped_at)txt='helper stopped at machine '+s.stopped_at.slice(0,3).map(v=>v.toFixed(3)).join(' / ')+' (status '+s.stopped_status.join(',')+'): likely an E-stop or far-end trip; reboot the controller to restart it';
 else txt=s.header?'helper stopped: '+s.header:(s.error||(a!=null?'no update for '+a.toFixed(0)+' s':'no data'));
 $('dot').style.background=col;$('lstate').textContent=txt;
-for(let i=0;i<4;i++){$('m'+i).textContent=f(s.mach&&s.mach[i]);$('w'+i).textContent=f(s.work&&s.work[i]);$('w'+i).style.opacity=col=='#15803d'?1:.45;$('b'+i).textContent=s.busy?(s.busy[i]?'moving':'idle'):''}
+for(let i=0;i<4;i++){$('m'+i).textContent=f(s.mach&&s.mach[i]);$('w'+i).textContent=f(s.work&&s.work[i]);$('w'+i).style.opacity=col=='#15803d'?1:.45;const v=s.status&&s.status[i];$('b'+i).textContent=v==null?'':v&256?'FAR END':v&32?'minus end':v&16?'plus end':'clear'}
 dispatchEvent(new CustomEvent('cncstatus',{detail:s}));const pv=document.querySelector('iframe');if(pv&&pv.contentWindow)pv.contentWindow.postMessage({work:col=='#b42318'?null:s.work},'*')}
 catch(e){$('dot').style.background='#b42318';$('lstate').textContent='no connection to this page'}busy=0}
 setInterval(poll,100);poll()})()</script>"""

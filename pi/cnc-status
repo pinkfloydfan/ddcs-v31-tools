@@ -78,7 +78,7 @@ def stream(fd):
         if p and p[0] != last or now - sent >= 1:
             msg = {'seq': p[0], 'mach': [round(v, 4) for v in p[1]],
                    'work': [round(v, 4) for v in p[2]] if p[2] else None,
-                   'busy': [v != 512 for v in pos.status] if pos.status else None} if p else {'seq': None, 'header': head}
+                   'status': list(pos.status) if pos.status else None} if p else {'seq': None, 'header': head}
             if not p and head.startswith('CNCPOS2'): msg['header'] = head      # STOP reason or END
             if not p and pos.stopped: msg.update(stopped_at=[round(v, 4) for v in pos.stopped[0]], stopped_status=list(pos.stopped[1]))
             sys.stdout.write(json.dumps(msg, separators=(',', ':')) + '\n'); sys.stdout.flush()
