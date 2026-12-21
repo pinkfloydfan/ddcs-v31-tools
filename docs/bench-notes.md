@@ -99,13 +99,21 @@ crept to its far-end sensor. The trip position came from the position helper.
 |---|---|---|---|---|
 | X | X- end | +2 | +395.34 | #375 = 1, #379 = 393 |
 | Y | Y+ end | -2 | -617.21 | #376 = -615, #380 = -1 |
-| Z | top | -2 | -144.68 | #377 = -142.7, #381 = -1 |
+| Z | top | -2 | -144.68 | #377 = -100, #381 = -1 |
 
 Then #374 = Enable. The inner limits sit between the home sensor and the park position on purpose: with
 "alarm in idle" (#2038) on, a limit past the park position would alarm after every home. `machine.json`
 holds the span inside these limits. Still to test once entered: homing with limits on, and a jog stopping at
 X 393 without reaching the sensor. Z travel is unusually long for a 6040: at the bottom sensor the bare
-collet nut is about 12 mm above the bed at X 2, Y -2, so a bit needs more stick-out than that to reach it.
+collet nut is about 12 mm above the bed at X 2, Y -2. **Usable Z ends at about -100:** there the spindle holder
+reaches its own end stop, and below it the leadscrew nut block moves on into a gap behind the holder while the
+spindle stays put (no play in normal travel: checked by pushing the spindle with the motors holding). Hence Z-- = -100.
+
+Installed 21 Dec over the bridge (no panel edits: they did not persist): `tools/softlimits.py` builds
+`install/setting` from a copy read off the controller, changing only #374-#382 and refusing values outside the
+measured envelope; the bridge re-checks it and offers it for one boot with `CNC_PROBE_INSTALL=DIR cnc-probe start
+controller/probe-setting/run.sh`, which also reads the file back. The first version (Z-- -142.7) installed
+byte-identical; homing worked with limits on. The Z-- -100 version is built but not installed yet.
 
 Lessons from the sweep:
 - **STEP mode only.** After a reboot the controller comes up in CONT (a tap then moved 0.33-0.38 mm). It

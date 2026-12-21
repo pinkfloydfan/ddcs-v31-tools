@@ -3,6 +3,8 @@
 # Bench only, run as root on the Pi. Offers a WRITABLE stick holding ddcs/run.sh for one controller boot.
 #   cnc-probe start RUN_SH [--status]   build a fresh probe stick and offer it instead of the job stick;
 #                                       --status adds the raw status disk (cnc-status init)
+#                                       CNC_PROBE_INSTALL=DIR also copies DIR's files into install/
+#                                       (the controller copies install/* into its flash at that boot)
 #   cnc-probe finish         detach it, copy ddcs/probe out to /home/<user>/probe-<time>, restore the job stick
 set -e
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -15,7 +17,9 @@ start)
   printf 'label: dos\nstart=2048, type=e\n' | sfdisk -q $IMG
   DEV=$(losetup -f --show -o 1048576 $IMG); mkfs.vfat -n CNCPROBE $DEV >/dev/null; losetup -d $DEV
   mkdir -p $M; mount -o loop,offset=1048576 -t vfat $IMG $M
-  mkdir -p $M/ddcs; cp "$2" $M/ddcs/run.sh; umount $M
+  mkdir -p $M/ddcs; cp "$2" $M/ddcs/run.sh
+  if [ -n "$CNC_PROBE_INSTALL" ]; then mkdir -p $M/install; cp "$CNC_PROBE_INSTALL"/* $M/install/; ls -l $M/install; fi
+  umount $M
   systemctl stop cnc-stick
   if [ "$3" = --status ]; then
     /usr/local/sbin/cnc-status init

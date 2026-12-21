@@ -19,8 +19,9 @@ Branch `feat/pi-bridge`, PR #1 into `main`.
 - Homing; all six sensors; measured travel in `machine.json`.
 
 ## Not finished, in order
-1. **Enter the soft limits** on the panel (values in bench-notes "Machine travel and soft limits"), then test:
-   home with limits on, and jog to X 393 in verified steps; it should stop there without a sensor trip.
+1. **Install Z-- = -100** (`controller/build/softlimits/`, staged with `CNC_PROBE_INSTALL`, see bench-notes),
+   then jog to X 393 in verified steps; it should stop there without a sensor trip. Panel edits of parameters
+   did not persist on this unit; the bridge install did.
 2. **Settings page** (design in architecture.html, "Next: settings page"): read via the agent, write
    `install/setting` over the network, with limits, E-stop and homing read-only.
 3. **Agent restart after a trip:** today the helper stops on unknown status words and waits for a reboot.
